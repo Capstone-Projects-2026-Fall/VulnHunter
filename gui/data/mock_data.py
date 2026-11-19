@@ -51,6 +51,8 @@ class ScanRecord:
     tokens: str = "n/a"
     duration: str = "n/a"
     source: str = ""  # the results folder an imported scan was read from
+    run_id: str = ""  # the results folder name, which the agent logs of the same run also carry
+    logs: str = ""  # the agent logs folder linked to this scan, if any
 
 
 # Model menu label -> model ID shown in the scan log. Matches vulnhunt.sh, where

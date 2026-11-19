@@ -265,4 +265,5 @@ def record_from_results(parsed):
         tokens="n/a",
         duration="n/a",
         source=str(parsed.folder),
+        run_id=parsed.run_id,
     )

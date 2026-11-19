@@ -1010,7 +1010,7 @@ def test_reports_page_shows_the_aggregate_then_one_repo(qapp):
 def test_reports_tabs_cost_card_and_severity_bars(qapp):
     from gui.data.mock_data import open_by_severity, sample_repo_findings
     reports = gui.ReportsPage()
-    assert [reports.tabs.tabText(i) for i in range(reports.tabs.count())] == ["Overview", "Providers", "Quality"]
+    assert [reports.tabs.tabText(i) for i in range(reports.tabs.count())] == ["Overview", "Providers", "Quality", "Agents"]
     assert reports.card_values["Cost per confirmed finding"].text() == "n/a"
     counts = open_by_severity(sample_repo_findings())
     for tier in gui.SEVERITY_ORDER:
@@ -1018,7 +1018,7 @@ def test_reports_tabs_cost_card_and_severity_bars(qapp):
         assert reports.severity_bars[tier].isHidden() == (tier not in counts)
     reports.repo_box.setCurrentText("sample-org/payments-api")
     assert all(v.text() == "0" for v in reports.severity_values.values())
-    for index in (1, 2):
+    for index in (1, 2, 3):
         reports.tabs.setCurrentIndex(index)
         assert reports.pages.currentIndex() == index
 

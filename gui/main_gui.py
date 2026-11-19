@@ -21,17 +21,18 @@ if str(ROOT) not in sys.path:
 
 from PyQt5.QtCore import QEvent, QPoint, QPointF, QRectF, QSettings, Qt, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import (
-    QBrush, QColor, QConicalGradient, QDesktopServices, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap,
+    QBrush, QColor, QConicalGradient, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap,
     QTextCursor, QTextFormat,
 )
 from PyQt5.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QGridLayout,
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
-    QFileDialog, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate,
+    QFileDialog, QMessageBox, QPlainTextEdit, QToolTip, QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate,
     QStyleOptionViewItem, QTabBar, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
     QSizePolicy,
 )
 
+from gui.data.agent_logs import LogsError, format_duration, format_tokens, parse_agent_logs
 from gui.data.results_parser import ResultsError, parse_results_folder, record_from_results
 from gui.data.mock_data import (
     ALL_REPOS, BURNDOWN_BY_REPO, DISABLED_MODELS, HUNT_PHASE, DISPUTE_REASONS,
@@ -611,10 +612,124 @@ class BurndownChart(QWidget):
             p.drawText(QRectF(left + 236, 4, 200, 24), Qt.AlignLeft | Qt.AlignVCenter, "Ideal burndown")
 
 
+PHASE_COLORS = {
+    "Orchestrator": "#3B5B85", "Recon": "#38BDF8", "Hunt": "#4ADE80", "Verify": "#F5C451",
+    "Fix": "#FB923C", "Sweep": "#A78BFA", "Other": "#7F93AD",
+}
+FLAG_COLOR = "#F5C451"
+
+
+class AgentTimeline(QWidget):
+    """One row per agent on a shared time axis: when it started, how long it ran, and whether it needs a look."""
+    agent_clicked = pyqtSignal(int)  # index into run.everyone (0 is the orchestrator)
+    ROW, LEFT, RIGHT, TOP, BOTTOM = 26, 210, 24, 54, 14
+    TEXT, GRID, SELECT = "#E6EEF8", "#243B5C", "#16304F"
+
+    def __init__(self):
+        super().__init__()
+        self.run = None
+        self.selected = None
+        self.setMouseTracking(True)
+        self.setMinimumHeight(self.TOP + self.BOTTOM + 60)
+
+    def set_run(self, run):
+        self.run = run
+        self.selected = None
+        rows = len(run.everyone) if run else 0
+        self.setMinimumHeight(self.TOP + self.BOTTOM + self.ROW * max(rows, 2))
+        self.update()
+
+    def select(self, index):
+        self.selected = index
+        self.update()
+
+    def _span(self):
+        return max(self.run.wall_seconds, 1.0)
+
+    def _x(self, moment):
+        plot = max(self.width() - self.LEFT - self.RIGHT, 1)
+        return self.LEFT + plot * (moment - self.run.started).total_seconds() / self._span()
+
+    def _row_at(self, y):
+        row = int((y - self.TOP) // self.ROW)
+        return row if self.run and 0 <= row < len(self.run.everyone) else None
+
+    def paintEvent(self, _event):
+        if not self.run or not self.run.started:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setFont(QFont("Segoe UI", 9))
+        metrics = QFontMetrics(p.font())
+        rows = self.run.everyone
+        # legend
+        x = self.LEFT
+        for phase in dict.fromkeys(a.phase for a in rows):
+            p.setBrush(QColor(PHASE_COLORS.get(phase, PHASE_COLORS["Other"])))
+            p.setPen(Qt.NoPen)
+            p.drawRoundedRect(QRectF(x, 8, 12, 12), 3, 3)
+            p.setPen(QColor(self.TEXT))
+            p.drawText(QRectF(x + 18, 4, 110, 20), Qt.AlignLeft | Qt.AlignVCenter, phase)
+            x += 26 + metrics.horizontalAdvance(phase) + 14
+        # axis
+        total_min = self._span() / 60
+        step = next((s for s in (1, 2, 5, 10, 15, 30, 60) if total_min / s <= 8), 120)
+        plot_bottom = self.TOP + self.ROW * len(rows)
+        minute = 0
+        while minute * 60 <= self._span():
+            x = self.LEFT + (self.width() - self.LEFT - self.RIGHT) * minute * 60 / self._span()
+            p.setPen(QPen(QColor(self.GRID), 1))
+            p.drawLine(QPointF(x, self.TOP - 6), QPointF(x, plot_bottom))
+            p.setPen(QColor(self.TEXT))
+            p.drawText(QRectF(x - 30, self.TOP - 26, 60, 18), Qt.AlignCenter, f"{minute} min")
+            minute += step
+        # rows
+        for index, agent in enumerate(rows):
+            top = self.TOP + index * self.ROW
+            if index == self.selected:
+                p.fillRect(QRectF(0, top, self.width(), self.ROW), QColor(self.SELECT))
+            p.setPen(QColor(self.TEXT))
+            label = metrics.elidedText(agent.name, Qt.ElideRight, self.LEFT - 16)
+            p.drawText(QRectF(8, top, self.LEFT - 12, self.ROW), Qt.AlignLeft | Qt.AlignVCenter, label)
+            if not agent.started or not agent.ended:
+                continue
+            left, right = self._x(agent.started), self._x(agent.ended)
+            bar = QRectF(left, top + 5, max(right - left, 4), self.ROW - 10)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(PHASE_COLORS.get(agent.phase, PHASE_COLORS["Other"])))
+            p.drawRoundedRect(bar, 4, 4)
+            if agent is not self.run.orchestrator and self.run.flags(agent):
+                p.setBrush(QColor(FLAG_COLOR))
+                p.drawEllipse(QPointF(bar.right() + 12, top + self.ROW / 2), 7, 7)
+                p.setPen(QColor("#1B1405"))
+                p.drawText(QRectF(bar.right() + 5, top, 14, self.ROW), Qt.AlignCenter, "!")
+
+    def event(self, event):
+        if event.type() == QEvent.ToolTip and self.run:
+            row = self._row_at(event.pos().y())
+            if row is None:
+                QToolTip.hideText()
+            else:
+                agent = self.run.everyone[row]
+                lines = [f"{agent.name}: {format_duration(agent.seconds)}, {format_tokens(agent.work_tokens)} work tokens"]
+                if row:
+                    lines += [f"{flag}: {self.run.flag_reason(agent, flag)}" for flag in self.run.flags(agent)]
+                QToolTip.showText(event.globalPos(), "\n".join(lines), self)
+            return True
+        return super().event(event)
+
+    def mousePressEvent(self, event):
+        row = self._row_at(event.y())
+        if row is not None and event.button() == Qt.LeftButton:
+            self.agent_clicked.emit(row)
+        super().mousePressEvent(event)
+
+
 class ReportsPage(QWidget):
     """Reports: Overview, Providers and Quality tabs. Everything here is invented sample data."""
     new_scan_requested = pyqtSignal()
-    TABS = ("Overview", "Providers", "Quality")
+    logs_requested = pyqtSignal()
+    TABS = ("Overview", "Providers", "Quality", "Agents")
     BAR_WIDTH = 220
 
     def __init__(self):
@@ -630,6 +745,7 @@ class ReportsPage(QWidget):
         self.pages.addWidget(self._build_overview())
         self.pages.addWidget(self._build_providers())
         self.pages.addWidget(self._build_quality())
+        self.pages.addWidget(self._build_agents())
         self.tabs.currentChanged.connect(self.pages.setCurrentIndex)
 
         layout = QVBoxLayout(self)
@@ -727,6 +843,167 @@ class ReportsPage(QWidget):
         layout.addLayout(grid, 1)
         layout.addWidget(note)
         return page
+
+    AGENT_COLUMNS = ("Agent", "Phase", "Started", "Duration", "Output tokens", "Work tokens", "Tools", "Errors",
+                     "Model", "Flags")
+
+    def _build_agents(self):
+        self.agent_runs = []
+        self.agents_stack = QStackedWidget()
+        empty, self.logs_button = self._empty_state(
+            "No agent logs loaded",
+            "Open the logs folder of a scan to see when each agent ran, how many tokens it used, and which ones "
+            "deserve a look.", "Open Agent Logs")
+        self.logs_button.clicked.connect(self.logs_requested)
+
+        self.run_box = QComboBox()
+        self.run_box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.run_box.setMinimumContentsLength(30)
+        self.run_box.currentIndexChanged.connect(self._show_agent_run)
+        self.more_logs_btn = QPushButton("Open Agent Logs")
+        self.more_logs_btn.clicked.connect(self.logs_requested)
+        toolbar = QHBoxLayout()
+        toolbar.addWidget(self.run_box)
+        toolbar.addStretch()
+        toolbar.addWidget(self.more_logs_btn)
+
+        self.agent_values = {}
+        cards = QHBoxLayout()
+        cards.setSpacing(12)
+        for name in ("Agents", "Wall time", "Work tokens", "Cache reads", "To look at"):
+            card = QFrame()
+            card.setObjectName("card")
+            box = QVBoxLayout(card)
+            value = QLabel("0")
+            value.setObjectName("cardValue")
+            caption = QLabel(name)
+            caption.setWordWrap(True)
+            box.addWidget(value)
+            box.addWidget(caption)
+            self.agent_values[name] = (value, card)
+            cards.addWidget(card)
+        self.agent_values["Work tokens"][1].setToolTip(
+            "Input, output and cache-creation tokens, as logged. No price is applied, so no cost is shown.")
+        self.agent_values["Cache reads"][1].setToolTip("Tokens served from the cache. Counted separately.")
+        self.agent_values["Wall time"][1].setToolTip(
+            "First to last entry in the logs. It includes any time spent waiting for a person to answer.")
+
+        self.agent_warning = QLabel()
+        self.agent_warning.setObjectName("muted")
+        self.agent_warning.setWordWrap(True)
+        self.timeline = AgentTimeline()
+        timeline_card = QFrame()
+        timeline_card.setObjectName("card")
+        timeline_box = QVBoxLayout(timeline_card)
+        timeline_box.setContentsMargins(12, 10, 12, 10)
+        timeline_box.addWidget(self.timeline)
+        self.agent_table = make_table(list(self.AGENT_COLUMNS))
+        self.agent_table.setColumnWidth(0, 210)
+        self.agent_table.setColumnWidth(8, 170)
+        self.agent_table.horizontalHeader().setStretchLastSection(True)
+        self.agent_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.agent_table.cellClicked.connect(lambda row, _col: self._pick_agent(row))
+        self.timeline.agent_clicked.connect(self._pick_agent)
+        self.agent_detail = QLabel()
+        self.agent_detail.setObjectName("muted")
+        self.agent_detail.setWordWrap(True)
+        self.agent_detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
+
+        content = QWidget()
+        box = QVBoxLayout(content)
+        box.setContentsMargins(0, 8, 0, 0)
+        box.setSpacing(12)
+        box.addLayout(toolbar)
+        box.addLayout(cards)
+        box.addWidget(self.agent_warning)
+        box.addWidget(timeline_card)
+        box.addWidget(self.agent_table)
+        box.addWidget(self.agent_detail)
+        box.addStretch()
+        content.setObjectName("agentsContent")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(content)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        self.agents_stack.addWidget(empty)
+        self.agents_stack.addWidget(scroll)
+        return self.agents_stack
+
+    def set_agent_runs(self, runs):
+        """Show these runs (AgentRun objects); the combo box picks which one."""
+        current = self.run_box.currentData()
+        self.agent_runs = list(runs)
+        self.run_box.blockSignals(True)
+        self.run_box.clear()
+        for run in self.agent_runs:
+            self.run_box.addItem(run.run_id or run.folder.name, run.folder)
+        index = max(self.run_box.findData(current), 0) if self.agent_runs else -1
+        self.run_box.setCurrentIndex(index)
+        self.run_box.blockSignals(False)
+        self.agents_stack.setCurrentIndex(1 if self.agent_runs else 0)
+        self._show_agent_run()
+
+    def show_agent_run(self, run_id):
+        """Pick the run with this id (used from a scan's Agent activity link) and open the Agents tab."""
+        for index, run in enumerate(self.agent_runs):
+            if run.run_id == run_id:
+                self.run_box.setCurrentIndex(index)
+        self.tabs.setCurrentIndex(self.TABS.index("Agents"))
+
+    @property
+    def current_run(self):
+        index = self.run_box.currentIndex()
+        return self.agent_runs[index] if 0 <= index < len(self.agent_runs) else None
+
+    def _show_agent_run(self, *_args):
+        run = self.current_run
+        self.timeline.set_run(run)
+        self.agent_table.setRowCount(0)
+        if run is None:
+            return
+        flagged = sum(bool(run.flags(a)) for a in run.agents)
+        values = {"Agents": str(len(run.agents)), "Wall time": format_duration(run.wall_seconds),
+                  "Work tokens": format_tokens(run.work_tokens), "Cache reads": format_tokens(run.cache_read_tokens),
+                  "To look at": str(flagged)}
+        for name, text in values.items():
+            self.agent_values[name][0].setText(text)
+        self.agent_warning.setText(" ".join(run.warnings))
+        self.agent_warning.setVisible(bool(run.warnings))
+        rows = run.everyone
+        self.agent_table.setRowCount(len(rows))
+        for row, agent in enumerate(rows):
+            offset = (agent.started - run.started).total_seconds() if agent.started else 0
+            flags = ", ".join(run.flags(agent)) if row else ""
+            cells = [agent.name, agent.phase, f"+{int(offset // 60)}:{int(offset % 60):02d}",
+                     format_duration(agent.seconds), f"{agent.output_tokens:,}", f"{agent.work_tokens:,}",
+                     str(agent.tool_calls), str(agent.tool_errors), agent.model or "n/a", flags]
+            for col, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                if col == len(cells) - 1 and flags:
+                    item.setForeground(QColor(FLAG_COLOR))
+                self.agent_table.setItem(row, col, item)
+        self.agent_table.resizeRowsToContents()
+        height = self.agent_table.horizontalHeader().height() + sum(
+            self.agent_table.rowHeight(r) for r in range(len(rows))) + 6
+        self.agent_table.setFixedHeight(height)
+        self.agent_detail.setText("Click an agent for what it did.")
+
+    def _pick_agent(self, row):
+        run = self.current_run
+        if run is None or not 0 <= row < len(run.everyone):
+            return
+        agent = run.everyone[row]
+        self.agent_table.selectRow(row)
+        self.timeline.select(row)
+        tools = ", ".join(f"{name} {count}" for name, count in sorted(agent.tool_counts.items())) or "none"
+        parts = [f"{agent.name}: tools used: {tools}."]
+        if row:
+            parts += [f"{flag}: {run.flag_reason(agent, flag)}" for flag in run.flags(agent)]
+        if agent.handback:
+            parts.append(f"Handed back: {agent.handback}")
+        self.agent_detail.setText("\n".join(parts))
+        self.agent_detail.updateGeometry()
 
     def _arrange_cards(self):
         """Four cards in a row when there is room, two rows of two when the window is narrow or zoomed."""
@@ -1238,6 +1515,7 @@ def set_reminder_hidden(settings, hidden):
 
 IMPORTS_KEY = "imports/folders"
 IMPORT_DIR_KEY = "imports/lastDir"
+LOGS_KEY = "imports/logs"
 
 
 def load_import_folders(settings):
@@ -1247,6 +1525,19 @@ def load_import_folders(settings):
     except (TypeError, ValueError):
         return []
     return [p for p in data if isinstance(p, str)] if isinstance(data, list) else []
+
+
+def load_log_folders(settings):
+    try:
+        data = json.loads(settings.value(LOGS_KEY, "[]", type=str) or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [p for p in data if isinstance(p, str)] if isinstance(data, list) else []
+
+
+def save_log_folders(settings, folders):
+    settings.setValue(LOGS_KEY, json.dumps(list(dict.fromkeys(folders))))
+    settings.sync()
 
 
 def save_import_folders(settings, folders):
@@ -1937,6 +2228,7 @@ class ScanPage(QWidget):
     repo_chart_requested = pyqtSignal(str)  # the small burndown was clicked: show the big one for this repo
     back_requested = pyqtSignal()
     finding_changed = pyqtSignal(str, object)  # repo, finding: a decision or status changed
+    agents_requested = pyqtSignal(str)  # run id: show this scan's agent activity
     SIDE_WIDTH = 300
     SORT_FIELDS = ("id", "severity", "title", "location", "status")
 
@@ -2058,7 +2350,19 @@ class ScanPage(QWidget):
         layout.addWidget(self.banner)
         layout.addLayout(top)
         layout.addLayout(body, 1)
-        layout.addWidget(self.log_toggle, 0, Qt.AlignLeft)
+        self.agents_link = QPushButton("Agent activity")
+        self.agents_link.setObjectName("link")
+        self.agents_link.setCursor(Qt.PointingHandCursor)
+        self.agents_link.setToolTip("See when each agent of this scan ran and how many tokens it used.")
+        self.agents_link.clicked.connect(lambda: self.agents_requested.emit(self._run_id))
+        self.agents_link.hide()
+        self._run_id = ""
+        log_row = QHBoxLayout()
+        log_row.setSpacing(20)
+        log_row.addWidget(self.log_toggle)
+        log_row.addWidget(self.agents_link)
+        log_row.addStretch()
+        layout.addLayout(log_row)
         layout.addWidget(self.output)
 
     # Page states
@@ -2074,6 +2378,8 @@ class ScanPage(QWidget):
         self._set_repo_chart(None)
         self.output.clear()
         self._scan_repo = ""
+        self._run_id = ""
+        self.agents_link.hide()
         self.breadcrumb.set_current("New scan")
 
     def show_record(self, record):
@@ -2083,6 +2389,8 @@ class ScanPage(QWidget):
         self.banner.hide()
         self.repo.setText(record.repo)
         self._scan_repo = record.repo
+        self._run_id = record.run_id
+        self.agents_link.setVisible(bool(record.logs))
         self.demo.setChecked(record.mode == "Demo")
         self._fill_table(record.findings)
         imported = record.mode == "Imported"
@@ -2439,6 +2747,13 @@ class MainWindow(QMainWindow):
                 pass  # the folder was moved or deleted
         for record in self.history:
             apply_disputes(self.app_settings, record.repo, record.findings)
+        self.agent_runs = []
+        for folder in reversed(load_log_folders(self.app_settings)):  # agent logs from earlier sessions
+            try:
+                self.agent_runs.insert(0, parse_agent_logs(folder))
+            except (LogsError, OSError):
+                pass
+        self._link_logs()
 
         self.home_page = HomePage()
         self.history_page = HistoryPage()
@@ -2515,6 +2830,8 @@ class MainWindow(QMainWindow):
         self.scan_page.back_requested.connect(self._leave_scan)
         self.findings_page.new_scan_requested.connect(self.new_scan)
         self.findings_page.import_requested.connect(self.import_results)
+        self.reports_page.logs_requested.connect(self.import_logs)
+        self.scan_page.agents_requested.connect(self.show_agents)
         self.findings_page.finding_selected.connect(self.open_finding)
         self.stack.currentChanged.connect(self._on_page_changed)
         self.reports_page.new_scan_requested.connect(self.new_scan)
@@ -2525,6 +2842,7 @@ class MainWindow(QMainWindow):
         self.scan_page.finding_changed.connect(self._on_finding_changed)
         self.scan_page.repo_chart_requested.connect(self.show_repo_burndown)
         self.history_page.refresh(self.history)
+        self.reports_page.set_agent_runs(self.agent_runs)
         self._apply_zoom(self.DEFAULT_ZOOM)
 
     def show_home(self):
@@ -2665,10 +2983,54 @@ class MainWindow(QMainWindow):
         self.history.insert(0, record)
         folders = [record.source] + [p for p in load_import_folders(self.app_settings) if p != record.source]
         save_import_folders(self.app_settings, folders)
+        self._link_logs()
         self.history_page.refresh(self.history)
         self.findings_page.refresh(self.history)
+        self.reports_page.set_agent_runs(self.agent_runs)
         self.open_record(0)
         return record
+
+    def _link_logs(self):
+        """Give each scan the tokens and duration of the agent logs that carry its run id."""
+        for run in self.agent_runs:
+            for record in self.history:
+                if run.run_id and record.run_id == run.run_id:
+                    record.tokens = format_tokens(run.work_tokens)
+                    record.duration = format_duration(run.wall_seconds)
+                    record.logs = str(run.folder)
+
+    def import_logs(self, folder=None):
+        """Read the agent logs of a scan and show them on Reports > Agents. Returns the run, or None."""
+        if folder is None:
+            start = self.app_settings.value(IMPORT_DIR_KEY, "", type=str)
+            if not start or not Path(start).is_dir():
+                downloads = Path.home() / "Downloads"
+                start = str(downloads if downloads.is_dir() else Path.home())
+            folder = QFileDialog.getExistingDirectory(self, "Choose the agent logs folder of a scan", start)
+        if not folder:
+            return None
+        try:
+            run = parse_agent_logs(folder)
+        except LogsError as error:
+            QMessageBox.warning(self, "Open agent logs", str(error))
+            return None
+        self.app_settings.setValue(IMPORT_DIR_KEY, str(Path(folder).parent))
+        self.agent_runs = [r for r in self.agent_runs if r.folder != run.folder]
+        self.agent_runs.insert(0, run)
+        save_log_folders(self.app_settings, [str(r.folder) for r in self.agent_runs])
+        if not any(record.run_id == run.run_id for record in self.history if run.run_id):
+            run.warnings.append("No imported scan has this run id. Import the scan's results folder to link them.")
+        self._link_logs()
+        self.history_page.refresh(self.history)
+        self.findings_page.refresh(self.history)
+        self.reports_page.set_agent_runs(self.agent_runs)
+        self.reports_page.show_agent_run(run.run_id)
+        self.show_reports()
+        return run
+
+    def show_agents(self, run_id):
+        self.reports_page.show_agent_run(run_id)
+        self.show_reports()
 
     def delete_scan(self, index):
         """Remove a scan (already confirmed) from the history and the findings board."""

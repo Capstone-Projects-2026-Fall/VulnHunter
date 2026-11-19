@@ -39,6 +39,8 @@ To build a standalone Windows folder (no Python needed to run it), run `guiuild
 
 **Import a real scan:** on the Findings page, click **Import Results** and choose a VulnHunt results folder (the one with its `README.md`). The GUI reads the report into findings, with the report's own data flow, fix and PoC link. Imported scans are marked *Imported* and come back at the next launch until you delete them. Nothing in the folder is run, and tokens and duration show n/a because the report does not carry them.
 
+**See what the agents did:** on Reports, open the **Agents** tab and click **Open Agent Logs**, then choose a scan's logs folder (the one holding `orchestrator_session.jsonl` and `subagents/`). You get a timeline of every agent, its tokens, tools and model, and flags for agents that did not hand back a result, repeated the same call, or used far more output than the others. The flags are signals to look at, not verdicts. Logs that carry the same run id as an imported scan fill in that scan's Tokens and Duration. No price is applied, so no cost is shown. The logs hold full prompts and local paths: keep them out of git.
+
 To run the GUI tests (sample data only), from the repo root:
 
 ```bash
