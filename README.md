@@ -37,6 +37,8 @@ un_gui.cmd` (Windows) or `gui/run_gui.sh` (macOS/Linux) creates `.venv`, install
 
 To build a standalone Windows folder (no Python needed to run it), run `guiuild_exe.cmd` (or `gui/build_exe.sh`). The result is `dist/VulnHunterGUI/`; zip the whole folder to share it. The build is unsigned, so Windows may warn on first run.
 
+**Import a real scan:** on the Findings page, click **Import Results** and choose a VulnHunt results folder (the one with its `README.md`). The GUI reads the report into findings, with the report's own data flow, fix and PoC link. Imported scans are marked *Imported* and come back at the next launch until you delete them. Nothing in the folder is run, and tokens and duration show n/a because the report does not carry them.
+
 To run the GUI tests (sample data only), from the repo root:
 
 ```bash

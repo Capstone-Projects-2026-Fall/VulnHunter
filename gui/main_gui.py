@@ -27,11 +27,12 @@ from PyQt5.QtGui import (
 from PyQt5.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QGridLayout,
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
-    QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate,
+    QFileDialog, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate,
     QStyleOptionViewItem, QTabBar, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
     QSizePolicy,
 )
 
+from gui.data.results_parser import ResultsError, parse_results_folder, record_from_results
 from gui.data.mock_data import (
     ALL_REPOS, BURNDOWN_BY_REPO, DISABLED_MODELS, HUNT_PHASE, DISPUTE_REASONS,
     MODEL_IDS, REPO_URL, SAMPLE_FINDINGS, SAMPLE_OUTPUT, SCAN_PHASES, SCAN_PHRASES, SEED_HISTORY,
@@ -839,7 +840,7 @@ class HistoryPage(QWidget):
         self.table = make_table(self.HEADERS)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.table.setColumnWidth(1, 160)
-        self.table.setColumnWidth(2, 100)
+        self.table.setColumnWidth(2, 120)
         self.table.setColumnWidth(3, 150)
         self.table.setColumnWidth(4, 115)
         self.table.setColumnWidth(5, 100)
@@ -911,6 +912,7 @@ class HistoryPage(QWidget):
                 reverse=self._sort_order == Qt.DescendingOrder,
             )
 
+        self.table.setRowCount(0)  # drops the old trash buttons before new rows are built
         self.table.setRowCount(len(indexed_records))
         for row, (record_index, rec) in enumerate(indexed_records):
             values = [rec.repo, rec.model, rec.mode, rec.date, str(len(rec.findings)),
@@ -1012,6 +1014,7 @@ class HistoryPage(QWidget):
 class FindingsPage(QWidget):
     """Findings: a board of every finding (latest scan of each repo) and the list of scan runs, as two tabs."""
     new_scan_requested = pyqtSignal()
+    import_requested = pyqtSignal()
     finding_selected = pyqtSignal(int, str)  # index of the scan in the history, finding id
     ALL_SEVERITIES = "All severities"
     TABS = ("All findings", "Scan runs")
@@ -1037,9 +1040,14 @@ class FindingsPage(QWidget):
         self.new_scan_btn = QPushButton("New Scan")
         self.new_scan_btn.setObjectName("primary")
         self.new_scan_btn.clicked.connect(self.new_scan_requested)
+        self.import_btn = QPushButton("Import Results")
+        self.import_btn.setToolTip("Open the results folder of a VulnHunt scan (the folder with its README.md).")
+        self.import_btn.clicked.connect(self.import_requested)
         tab_row = QHBoxLayout()
+        tab_row.setSpacing(10)
         tab_row.addWidget(self.tabs)
         tab_row.addStretch()
+        tab_row.addWidget(self.import_btn)
         tab_row.addWidget(self.new_scan_btn)
         self.pages = QStackedWidget()
         self.pages.addWidget(self._build_board())
@@ -1225,6 +1233,24 @@ def reminder_hidden(settings):
 
 def set_reminder_hidden(settings, hidden):
     settings.setValue(REMINDER_KEY, bool(hidden))
+    settings.sync()
+
+
+IMPORTS_KEY = "imports/folders"
+IMPORT_DIR_KEY = "imports/lastDir"
+
+
+def load_import_folders(settings):
+    """Results folders imported in earlier sessions, newest first."""
+    try:
+        data = json.loads(settings.value(IMPORTS_KEY, "[]", type=str) or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [p for p in data if isinstance(p, str)] if isinstance(data, list) else []
+
+
+def save_import_folders(settings, folders):
+    settings.setValue(IMPORTS_KEY, json.dumps(list(dict.fromkeys(folders))))
     settings.sync()
 
 
@@ -1620,7 +1646,7 @@ class ResultBanner(QFrame):
         row.addWidget(self.close_btn)
         self.hide()
 
-    def show_findings(self, findings):
+    def show_findings(self, findings, source="sample results", note=""):
         self.level = result_level(findings)
         background, border, colour, icon = self.BANNERS[self.level]
         count = len(findings)
@@ -1629,7 +1655,7 @@ class ResultBanner(QFrame):
         else:
             headline = f"{count} {'vulnerability' if count == 1 else 'vulnerabilities'} detected"
         summary = ", ".join(f"{n} {tier}" for tier, n in severity_summary(findings))
-        parts = [f"{icon}  {headline}"] + ([summary] if summary else []) + ["sample results"]
+        parts = [f"{icon}  {headline}"] + ([summary] if summary else []) + [source] + ([note] if note else [])
         self.label.setText("  |  ".join(parts))
         self.setStyleSheet(
             f"QFrame#resultBanner {{ background: {background}; border: 1px solid {border}; border-radius: 12px; }}"
@@ -1665,18 +1691,37 @@ class FindingPanel(QFrame):
         self.cwe_link.setObjectName("link")
         self.cwe_link.setCursor(Qt.PointingHandCursor)
         self.cwe_link.clicked.connect(self._open_cwe)
-        wrong, attacker = sample_issue(finding)
+        if finding.imported:  # read from a real report: show what the report says
+            root = finding.root_cause
+            if not root:
+                wrong = finding.title
+            elif re.fullmatch(r"RC-\d+", root):  # a bare tag says nothing on its own
+                wrong = f"{finding.title} ({root})"
+            else:
+                wrong = root
+            attacker = finding.impact or "The report does not say."
+        else:
+            wrong, attacker = sample_issue(finding)
         self.wrong_text = self._body(wrong)
         self.attacker_text = self._body(attacker)
-        self.location_label = self._body(finding.location)
+        self.entry_text = self._body(finding.entry_point)
+        self.flow_text = self._body(finding.data_flow)
+        self.location_label = self._body(finding.location_detail or finding.location)
         self.location_label.setObjectName("muted")
+        self.poc_btn = QPushButton("Open PoC")
+        self.poc_btn.setObjectName("link")
+        self.poc_btn.setCursor(Qt.PointingHandCursor)
+        self.poc_btn.setToolTip("Open the proof of concept from the scan's results folder.")
+        self.poc_btn.clicked.connect(self._open_poc)
 
         self.code_view = QPlainTextEdit()
         self.code_view.setReadOnly(True)
         self.code_view.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.code_view.setStyleSheet("font-family: Consolas, 'Courier New', monospace;")
         self._show_code()
-        self.fix_text = self._body(sample_fix(finding))
+        self.fix_text = self._body((finding.fix or "The report has no fix for this finding.") if finding.imported
+                                   else sample_fix(finding))
+        self.fix_heading = self._section("Proposed fix" if finding.imported else "Proposed fix (sample)")
         self.decision_label = self._body("")
         self.decision_label.setObjectName("muted")
         self.action_note = self._body("")
@@ -1743,13 +1788,20 @@ class FindingPanel(QFrame):
         box.addWidget(self.wrong_text)
         box.addWidget(self._section("What an attacker can do"))
         box.addWidget(self.attacker_text)
+        if finding.imported and finding.entry_point:
+            box.addWidget(self._section("Entry point"))
+            box.addWidget(self.entry_text)
+        if finding.imported and finding.data_flow:
+            box.addWidget(self._section("Data flow"))
+            box.addWidget(self.flow_text)
         where = QHBoxLayout()
         where.setSpacing(10)
         where.addWidget(self._section("Where"))
         where.addWidget(self.location_label, 1)
+        where.addWidget(self.poc_btn)
         box.addLayout(where)
         box.addWidget(self.code_view)
-        box.addWidget(self._section("Proposed fix (sample)"))
+        box.addWidget(self.fix_heading)
         box.addWidget(self.fix_text)
         box.addWidget(self.decision_label)
         box.addWidget(self.action_note)
@@ -1772,6 +1824,9 @@ class FindingPanel(QFrame):
         return label
 
     def _show_code(self):
+        if self.finding.imported:  # a report has no source code to show, and sample code would be invented
+            self.code_view.hide()
+            return
         snippet = sample_snippet(self.finding)
         _path, flagged = split_location(self.finding.location)
         if not snippet:
@@ -1795,6 +1850,7 @@ class FindingPanel(QFrame):
         finding = self.finding
         self.heading.setText(f"{finding.id}  |  {finding.severity}  |  {finding.status}")
         url = cwe_url(finding.cwe)
+        self.poc_btn.setVisible(bool(finding.poc_path))
         self.cwe_link.setVisible(bool(url))
         if url:
             name = cwe_name(finding.cwe)
@@ -1865,6 +1921,10 @@ class FindingPanel(QFrame):
     def _close_form(self):
         self.decision_form.hide()
         self.resized.emit()
+
+    def _open_poc(self):
+        if self.finding.poc_path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.finding.poc_path))
 
     def _open_cwe(self):
         url = cwe_url(self.finding.cwe)
@@ -1963,6 +2023,7 @@ class ScanPage(QWidget):
         chart_note = QLabel("Open findings (sample)")
         chart_note.setObjectName("severityDetail")
         chart_note.setWordWrap(True)
+        self.chart_note = chart_note
         chart_box.addWidget(chart_heading)
         chart_box.addWidget(self.repo_chart, 1)
         chart_box.addWidget(chart_note)
@@ -2024,8 +2085,14 @@ class ScanPage(QWidget):
         self._scan_repo = record.repo
         self.demo.setChecked(record.mode == "Demo")
         self._fill_table(record.findings)
-        self._set_repo_chart(record.repo)
+        imported = record.mode == "Imported"
+        self._set_repo_chart(None if imported else record.repo)  # no history exists for an imported scan
+        self.chart_note.setText("No burndown for an imported scan" if imported else "Open findings (sample)")
         self.output.setPlainText("\n".join(record.output))
+        if imported:
+            warnings = sum(line.startswith("Warning:") for line in record.output)
+            self.banner.show_findings(record.findings, "imported results",
+                                      f"{warnings} warning{'s' * (warnings != 1)} (see scan log)" if warnings else "")
         self.breadcrumb.set_current(record.repo)
         self._set_inputs_editable(False)
 
@@ -2365,6 +2432,11 @@ class MainWindow(QMainWindow):
         self.resize(*default_window_size(screen.width(), screen.height()))
         # Newest first; held in memory only. Copies, so decisions never change the sample data.
         self.history = [replace(r, findings=[replace(f) for f in r.findings]) for r in SEED_HISTORY]
+        for folder in reversed(load_import_folders(self.app_settings)):  # earlier imports come back
+            try:
+                self.history.insert(0, record_from_results(parse_results_folder(folder)))
+            except (ResultsError, OSError):
+                pass  # the folder was moved or deleted
         for record in self.history:
             apply_disputes(self.app_settings, record.repo, record.findings)
 
@@ -2406,7 +2478,8 @@ class MainWindow(QMainWindow):
 
         self.sample_tag = QLabel("Sample data")
         self.sample_tag.setObjectName("sampleTag")
-        self.sample_tag.setToolTip("Every scan and chart in this app uses invented sample data.")
+        self.sample_tag.setToolTip("Scans marked Imported were read from real results folders. "
+                                   "Every other scan and chart uses invented sample data.")
         self.status_pill = StatusPill()
         self.status_pill.clicked.connect(self.show_api_settings)
         self.help_button = QPushButton("?")
@@ -2441,6 +2514,7 @@ class MainWindow(QMainWindow):
         self.history_page.scan_delete_requested.connect(self.delete_scan)
         self.scan_page.back_requested.connect(self._leave_scan)
         self.findings_page.new_scan_requested.connect(self.new_scan)
+        self.findings_page.import_requested.connect(self.import_results)
         self.findings_page.finding_selected.connect(self.open_finding)
         self.stack.currentChanged.connect(self._on_page_changed)
         self.reports_page.new_scan_requested.connect(self.new_scan)
@@ -2570,9 +2644,39 @@ class MainWindow(QMainWindow):
         self._page_history_position += 1
         self.stack.setCurrentIndex(self._page_history[self._page_history_position])
 
+    def import_results(self, folder=None):
+        """Read a VulnHunt results folder into the history and open it. Returns the record, or None."""
+        if folder is None:
+            start = self.app_settings.value(IMPORT_DIR_KEY, "", type=str)
+            if not start or not Path(start).is_dir():
+                downloads = Path.home() / "Downloads"
+                start = str(downloads if downloads.is_dir() else Path.home())
+            folder = QFileDialog.getExistingDirectory(self, "Choose a VulnHunt results folder", start)
+        if not folder:
+            return None
+        try:
+            record = record_from_results(parse_results_folder(folder))
+        except ResultsError as error:
+            QMessageBox.warning(self, "Import results", str(error))
+            return None
+        self.app_settings.setValue(IMPORT_DIR_KEY, str(Path(folder).parent))
+        self.history = [r for r in self.history if r.source != record.source]  # importing again refreshes it
+        apply_disputes(self.app_settings, record.repo, record.findings)
+        self.history.insert(0, record)
+        folders = [record.source] + [p for p in load_import_folders(self.app_settings) if p != record.source]
+        save_import_folders(self.app_settings, folders)
+        self.history_page.refresh(self.history)
+        self.findings_page.refresh(self.history)
+        self.open_record(0)
+        return record
+
     def delete_scan(self, index):
         """Remove a scan (already confirmed) from the history and the findings board."""
         if 0 <= index < len(self.history):
+            source = self.history[index].source
+            if source:  # an imported scan stays gone after a restart
+                save_import_folders(self.app_settings,
+                                    [p for p in load_import_folders(self.app_settings) if p != source])
             del self.history[index]
             self.history_page.refresh(self.history)
             self.findings_page.refresh(self.history)

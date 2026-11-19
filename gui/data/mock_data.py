@@ -24,6 +24,16 @@ class Finding:
     decision: str = ""  # "Disputed" once a reviewer has decided (mock only)
     reason: str = ""
     note: str = ""
+    # Filled when the finding was read from a real results folder (see results_parser.py).
+    imported: bool = False
+    entry_point: str = ""
+    data_flow: str = ""
+    impact: str = ""
+    root_cause: str = ""
+    fix: str = ""
+    poc_path: str = ""  # absolute path of the PoC file, only if it exists inside the results folder
+    location_detail: str = ""  # the location cell as written, with its notes
+    report_status: str = ""  # the status in the report (Confirmed, Fixed, Verified)
 
     @property
     def issue_url(self):
@@ -40,6 +50,7 @@ class ScanRecord:
     output: list
     tokens: str = "n/a"
     duration: str = "n/a"
+    source: str = ""  # the results folder an imported scan was read from
 
 
 # Model menu label -> model ID shown in the scan log. Matches vulnhunt.sh, where
