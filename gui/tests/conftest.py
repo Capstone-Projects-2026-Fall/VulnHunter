@@ -1,4 +1,4 @@
-"""Make the repo root importable so tests can use ``gui.*`` and ``llm_connector.*``.
+"""Make the repo root importable so tests can use ``gui.*``.
 
 Run the tests from anywhere: ``python -m pytest gui/tests -q``.
 """

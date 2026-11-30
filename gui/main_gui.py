@@ -40,7 +40,6 @@ from gui.data.mock_data import (
     repo_name, sample_issue, sample_repo_findings, sample_snippet, severity_summary, split_location, status_group,
     STATUS_GROUPS, finding_sort_key, severity_rank,
 )
-from llm_connector.conn_all_llm import LLMConnector
 from gui.api_conn_page import ApiConnectorPage
 
 STYLE = """
@@ -2164,30 +2163,11 @@ class ScanPage(QWidget):
 
     # Scan with LLM Connector:
     def start_scan(self):
-        selected_model = self.model_box.currentText()
-        repo_target = self.repo.text().strip() or REPO_URL
-
-        # If Demo mode is unchecked, trigger the live LLMConnector route!
         if not self.demo.isChecked():
             self.output.clear()
-            self.output.appendPlainText(f"Connecting to {selected_model} for live scan on: {repo_target}...\n")
-            
-            try:
-                # 1. Initialize your unified connector with the dropdown selection
-                connector = LLMConnector(selected_model)
-                
-                # 2. Construct your prompt/query for the vulnerability scan
-                prompt = f"Perform a security vulnerability analysis on the codebase at: {repo_target}"
-                
-                # 3. Generate response and display it in the output text box
-                response = connector.generate_response(prompt)
-                self.output.appendPlainText(response)
-                
-            except Exception as e:
-                self.output.appendPlainText(f"Error connecting to model: {str(e)}")
+            self.output.appendPlainText("Live scan not wired yet. Check Demo to replay sample data.")
             return
 
-        # Otherwise, run your existing simulated demo replay workflow
         self.banner.hide()
         self._fill_table([])
         self._set_repo_chart(None)

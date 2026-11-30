@@ -193,22 +193,12 @@ def test_blank_repo_in_demo_mode_still_scans(qapp):
 
 # Not-implemented paths
 
-def test_unchecking_demo_takes_live_route_and_shows_errors(qapp, monkeypatch):
-    # The live route calls LLMConnector. Stub it so no real request is ever made.
-    calls = []
-
-    class FakeConnector:
-        def __init__(self, model_name):
-            calls.append(model_name)
-            raise RuntimeError("stubbed: no network in tests")
-
-    monkeypatch.setattr(gui, "LLMConnector", FakeConnector)
+def test_unchecking_demo_shows_live_scan_not_wired(qapp):
     page = ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
     page.demo.setChecked(False)
     page.start_scan()
 
-    assert calls == ["Claude Opus"]
-    assert "stubbed: no network in tests" in page.output.toPlainText()
+    assert "Live scan not wired yet" in page.output.toPlainText()
     assert page.table.rowCount() == 0  # no findings are produced on the live route yet
     assert not page.timer.isActive()
 
