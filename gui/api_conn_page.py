@@ -61,14 +61,9 @@ class ConnectWorker(QThread):
             if not self.cfg.get("model_id"):
                 raise ValueError("Enter a model ID.")
             if self.provider in ("claude", "deepseek"):
-                import anthropic  # pip install anthropic
-                kwargs = {"api_key": self.cfg["api_key"]}
-                if self.cfg.get("base_url"):
-                    kwargs["base_url"] = self.cfg["base_url"]
-                reply = anthropic.Anthropic(**kwargs).messages.create(
-                    model=self.cfg["model_id"], max_tokens=8,
-                    messages=[{"role": "user", "content": "ping"}])
-                self.done.emit(True, f"Model: {reply.model}")
+                from gui.data import key_check  # standard library only: no extra package is needed
+                ok, message = key_check.ping(self.provider, self.cfg)
+                self.done.emit(ok, message)
             else:
                 from google import genai  # pip install google-genai
                 genai.Client(api_key=self.cfg["api_key"]).models.generate_content(

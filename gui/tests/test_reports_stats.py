@@ -198,7 +198,7 @@ def test_overview_cards_and_charts_come_from_the_history(qapp, history):
     assert page.card_values["Tokens per finding"].text() == "308k"  # (1.5M + 40k) over the 5 findings of those scans
     assert [row[0] for row in page.severity_chart.rows] == ["High", "Medium", "Low"]
     assert page.repo_chart.rows[0][0] in ("org/api", "org/web") and len(page.repo_chart.rows) == 2
-    assert page.chart.points == st.open_over_time(history) and page.chart.ideal is False
+    assert page.chart.points == st.open_over_time(history)
     assert "4 sample scans and 0 imported scans" in page.source_note.text()
     page.repo_box.setCurrentText("org/web")
     assert [page.card_values[n].text() for n in ("Open", "In progress", "Disputed", "Done")] == ["0", "0", "1", "1"]
@@ -266,9 +266,9 @@ def test_bar_chart_rows_segments_and_tooltips(qapp):
     assert chart.rows == [] and not chart.grab().isNull()
 
 
-def test_the_burndown_chart_without_an_ideal_line_handles_odd_data(qapp):
+def test_the_burndown_chart_handles_odd_data(qapp):
     for points in ([], [("Nov 1", 0)], [("Nov 1", 5)], [("a", 3), ("b", 0), ("c", 7)]):
-        chart = gui.BurndownChart(points, ideal=False)
+        chart = gui.BurndownChart(points)
         chart.resize(600, 300)
         assert not chart.grab().isNull()
 

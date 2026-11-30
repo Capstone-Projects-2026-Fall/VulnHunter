@@ -881,24 +881,34 @@ def test_pill_marks_hover_for_styling(qapp):
     assert pill.property("hover") is False
 
 
-def test_getting_started_banner_respects_dont_show_again(qapp, tmp_path):
+def test_getting_started_card_goes_away_once_and_stays_away(qapp, tmp_path):
     settings = QSettings(str(tmp_path / "vulngui.ini"), QSettings.IniFormat)
     window = MainWindow(settings=settings)
     banner = window.home_page.getting_started
-    assert len(banner.STEPS) == 3
+    assert len(banner.STEPS) == 3 and not hasattr(banner, "dont_show")  # no checkbox to tick
+    assert "Accept fix, Dispute or Verify" in banner.STEPS[2]
     assert not gui.reminder_hidden(settings)
 
     assert window.maybe_show_reminder() is True
     assert not banner.isHidden()
-    banner.close_btn.click()  # closed without ticking the box: it will show again
-    assert banner.isHidden() and not gui.reminder_hidden(settings)
+    banner.close_btn.click()  # one click is enough
+    assert banner.isHidden() and gui.reminder_hidden(settings)
+    assert window.maybe_show_reminder() is False  # it stays away on the next launch
+    window.help_button.click()  # ... but the ? button brings it back
+    assert not banner.isHidden()
 
-    assert window.maybe_show_reminder() is True
-    banner.dont_show.setChecked(True)
-    banner.close_btn.click()
-    assert gui.reminder_hidden(settings)
-    assert window.maybe_show_reminder() is False
-    assert banner.isHidden()
+
+def test_connecting_the_api_key_closes_the_getting_started_card_by_itself(qapp, tmp_path):
+    settings = QSettings(str(tmp_path / "auto.ini"), QSettings.IniFormat)
+    window = MainWindow(settings=settings)
+    window.maybe_show_reminder()
+    banner = window.home_page.getting_started
+    assert not banner.isHidden()
+    window.connector_page.connect_failed.emit("bad key")  # a failed attempt leaves it open
+    assert not banner.isHidden() and not gui.reminder_hidden(settings)
+    window.connector_page.connected.emit("claude", "Claude (Anthropic)")
+    assert banner.isHidden() and gui.reminder_hidden(settings)
+    assert MainWindow(settings=QSettings(str(tmp_path / "auto.ini"), QSettings.IniFormat)).maybe_show_reminder() is False
 
 
 def test_banner_follows_the_saved_choice_only_when_asked(qapp, tmp_path):
@@ -1066,7 +1076,7 @@ def test_scan_page_chart_comes_from_the_scan_history(qapp):
     from gui.data import stats
     window = MainWindow()
     page = window.scan_page
-    assert page.repo_chart.points == [] and page.repo_chart.ideal is False
+    assert page.repo_chart.points == [] and not hasattr(page.repo_chart, "ideal")
     before = len(stats.open_over_time(window.history, "sample-org/sample-backend"))
     run_demo_scan(page)  # a blank repo box scans the sample repo
     assert page.repo_chart.points == stats.open_over_time(window.history, "sample-org/sample-backend")
@@ -1373,12 +1383,9 @@ def test_help_button_reopens_getting_started_even_when_it_was_turned_off(qapp, t
     window.help_button.click()
     assert window.stack.currentIndex() == window.HOME
     assert not banner.isHidden()
-    assert banner.dont_show.isChecked()  # shows the saved choice
-
-    banner.dont_show.setChecked(False)  # turn the launch banner back on
-    banner.close_btn.click()
-    assert not gui.reminder_hidden(settings)
-    assert window.maybe_show_reminder() is True
+    banner.close_btn.click()  # closing it again keeps it away from the next launch
+    assert banner.isHidden() and gui.reminder_hidden(settings)
+    assert window.maybe_show_reminder() is False
 
 
 # Green sonar scope
@@ -1887,3 +1894,26 @@ def test_decisions_show_up_in_the_scan_pages_chart_next_time_it_opens(qapp):
     window.scan_page.panel.verify_btn.click()  # verified: now closed
     window.open_record(0)
     assert window.scan_page.repo_chart.points[-1][1] == open_before - 1
+
+
+def test_the_scan_pages_graph_can_be_enlarged_and_shrunk(qapp):
+    page = ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
+    asked = []
+    page.repo_chart_requested.connect(asked.append)
+    page._chart_repo = "some/repo"
+    assert page.repo_chart.compact and page.side.width() == page.SIDE_WIDTH and page.chart_toggle.text() == "Enlarge"
+    page.chart_toggle.click()
+    assert not page.repo_chart.compact and page.side.width() == page.CHART_WIDE_WIDTH
+    assert page.repo_chart.minimumHeight() >= 300 and page.chart_toggle.text() == "Shrink"
+    page.repo_chart.resize(500, 320)
+    page.repo_chart.set_points([("Nov 1", 2), ("Nov 2", 5)])
+    assert not page.repo_chart.grab().isNull()
+    assert asked == []  # the toggle is not a click on the card, so it does not open Reports
+    page.chart_toggle.click()
+    assert page.repo_chart.compact and page.side.width() == page.SIDE_WIDTH and page.chart_toggle.text() == "Enlarge"
+
+
+def test_no_graph_draws_an_ideal_burndown_line(qapp):
+    import inspect
+    source = inspect.getsource(gui.BurndownChart)
+    assert "Ideal" not in source and "ideal" not in source

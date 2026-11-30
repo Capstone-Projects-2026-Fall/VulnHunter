@@ -440,10 +440,10 @@ class ModuleCard(QPushButton):
 
 class GettingStartedBanner(QFrame):
     """The first steps, as a dismissible card on the home page (not a popup)."""
-    closed = pyqtSignal(bool)  # True when "Don't show this again" was ticked
+    closed = pyqtSignal()
     STEPS = ["Click the status pill to add your API key",
              "Start a New Scan, or open Findings",
-             "Review findings, then Fix, Accept or Dispute"]
+             "Review findings, then Accept fix, Dispute or Verify"]
 
     def __init__(self):
         super().__init__()
@@ -473,25 +473,23 @@ class GettingStartedBanner(QFrame):
             step.addWidget(badge)
             step.addWidget(label, 1)
             steps.addLayout(step, 1)
-        self.dont_show = QCheckBox("Don't show this again")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 12, 12, 14)
         layout.setSpacing(8)
         layout.addLayout(header)
         layout.addLayout(steps)
-        layout.addWidget(self.dont_show)
 
     def _close(self):
         self.hide()
-        self.closed.emit(self.dont_show.isChecked())
+        self.closed.emit()
 
 
 class HomePage(QWidget):
     reports_requested = pyqtSignal()
     new_scan_requested = pyqtSignal()
     findings_requested = pyqtSignal()
-    getting_started_closed = pyqtSignal(bool)
+    getting_started_closed = pyqtSignal()
 
     def __init__(self):
         super().__init__()
@@ -547,17 +545,22 @@ class HomePage(QWidget):
 
 class BurndownChart(QWidget):
     """Open findings over time, drawn with QPainter (no chart library needed)."""
-    LINE, IDEAL, GRID, TEXT = "#38BDF8", "#7F93AD", "#243B5C", "#E6EEF8"
+    LINE, GRID, TEXT = "#38BDF8", "#243B5C", "#E6EEF8"
 
-    def __init__(self, points=(), compact=False, ideal=True):
+    def __init__(self, points=(), compact=False):
         super().__init__()
         self.compact = compact
-        self.ideal = ideal  # the dashed line down to zero
         self.points = list(points)  # [(label, open_count), ...]
         self.setMinimumHeight(110 if compact else 300)
 
     def set_points(self, points):
         self.points = list(points)
+        self.update()
+
+    def set_compact(self, compact):
+        """The small chart sits in a side column; the large one shows a value above every point."""
+        self.compact = compact
+        self.setMinimumHeight(110 if compact else 300)
         self.update()
 
     def paintEvent(self, _event):
@@ -591,9 +594,6 @@ class BurndownChart(QWidget):
 
         last = len(self.points) - 1
         every = max(1, -(-len(self.points) // max(int(plot.width() // (34 if self.compact else 70)), 2)))
-        if self.ideal:
-            p.setPen(QPen(QColor(self.IDEAL), 1.5, Qt.DashLine))
-            p.drawLine(point(0, self.points[0][1]), point(last, 0))
         p.setPen(QPen(QColor(self.LINE), 2 if self.compact else 3))
         for i in range(last):
             p.drawLine(point(i, self.points[i][1]), point(i + 1, self.points[i + 1][1]))
@@ -614,11 +614,7 @@ class BurndownChart(QWidget):
             p.drawLine(QPointF(left, 16), QPointF(left + 28, 16))
             p.setPen(QColor(self.TEXT))
             p.drawText(QRectF(left + 36, 4, 160, 24), Qt.AlignLeft | Qt.AlignVCenter, "Open findings")
-            if self.ideal:
-                p.setPen(QPen(QColor(self.IDEAL), 2, Qt.DashLine))
-                p.drawLine(QPointF(left + 200, 16), QPointF(left + 228, 16))
-                p.setPen(QColor(self.TEXT))
-                p.drawText(QRectF(left + 236, 4, 200, 24), Qt.AlignLeft | Qt.AlignVCenter, "Ideal burndown")
+
 
 
 PHASE_COLORS = {
@@ -940,7 +936,7 @@ class ReportsPage(QWidget):
         weak_box.addWidget(status_legend())
         weak_box.addWidget(self.weakness_chart)
         weak_box.addStretch()
-        self.chart = BurndownChart(ideal=False)  # open findings after each scan
+        self.chart = BurndownChart()  # open findings after each scan
         time_card, time_box = self._card("Open findings over time", "After each scan you ran, in the order you ran them")
         time_box.addWidget(self.chart, 1)
         self.repo_chart = BarChart("No scans yet")
@@ -2616,7 +2612,7 @@ class ScanPage(QWidget):
 
         # Right column: severity counts and the repo burndown
         self.tracker = SeverityTracker()
-        self.repo_chart = BurndownChart(compact=True, ideal=False)
+        self.repo_chart = BurndownChart(compact=True)
         chart_card = ClickableCard()
         chart_card.setToolTip("Click for a bigger chart")
         chart_card.clicked.connect(self._open_repo_chart)
@@ -2626,11 +2622,20 @@ class ScanPage(QWidget):
         chart_box.setSpacing(2)
         chart_heading = QLabel("This repo")
         chart_heading.setObjectName("severityHeading")
+        self.chart_toggle = QPushButton("Enlarge")
+        self.chart_toggle.setObjectName("link")
+        self.chart_toggle.setCursor(Qt.PointingHandCursor)
+        self.chart_toggle.setToolTip("Make the graph bigger or smaller")
+        self.chart_toggle.clicked.connect(self.toggle_chart_size)
+        heading_row = QHBoxLayout()
+        heading_row.addWidget(chart_heading)
+        heading_row.addStretch()
+        heading_row.addWidget(self.chart_toggle)
         chart_note = QLabel("Open findings after each scan")
         chart_note.setObjectName("severityDetail")
         chart_note.setWordWrap(True)
         self.chart_note = chart_note
-        chart_box.addWidget(chart_heading)
+        chart_box.addLayout(heading_row)
         chart_box.addWidget(self.repo_chart, 1)
         chart_box.addWidget(chart_note)
         self.side = QWidget()
@@ -2728,6 +2733,15 @@ class ScanPage(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._resize_rows()
+
+    CHART_WIDE_WIDTH = 560
+
+    def toggle_chart_size(self):
+        """Switch the graph between the small side column and a larger one."""
+        enlarge = self.repo_chart.compact  # it is small now, so the next state is large
+        self.repo_chart.set_compact(not enlarge)
+        self.side.setFixedWidth(self.CHART_WIDE_WIDTH if enlarge else self.SIDE_WIDTH)
+        self.chart_toggle.setText("Shrink" if enlarge else "Enlarge")
 
     # The small per-repo burndown opens the big one on the Reports page
     def _set_repo_chart(self, repo):
@@ -3208,6 +3222,9 @@ class MainWindow(QMainWindow):
     def on_llm_connected(self, provider_key, provider_label):
         self.connected_provider = (provider_key, provider_label)
         self.status_pill.set_state("ok", f"Connected to {provider_label}")
+        # Step one of Getting started is done: the card goes away by itself and stays away next time.
+        self.home_page.set_getting_started_visible(False)
+        set_reminder_hidden(self.app_settings, True)
 
     def on_llm_disconnected(self):
         self.connected_provider = None
@@ -3223,22 +3240,20 @@ class MainWindow(QMainWindow):
             self.on_llm_disconnected()
 
     def show_getting_started(self):
-        """Go home and show the Getting started banner, even if it was turned off."""
+        """Go home and show the Getting started card again (the ? button)."""
         self.show_home()
-        banner = self.home_page.getting_started
-        banner.dont_show.setChecked(reminder_hidden(self.app_settings))
         self.home_page.set_getting_started_visible(True)
-        return banner
+        return self.home_page.getting_started
 
     def maybe_show_reminder(self):
-        """Show the Getting started banner on launch unless the user opted out."""
+        """Show the Getting started card on launch, unless the key was connected or the card was closed before."""
         visible = not reminder_hidden(self.app_settings)
         self.home_page.set_getting_started_visible(visible)
         return visible
 
-    def _on_getting_started_closed(self, dont_show):
-        # Ticking the box keeps the banner away on the next launch; unticking it (via ?) brings it back.
-        set_reminder_hidden(self.app_settings, dont_show)
+    def _on_getting_started_closed(self):
+        # Closing it once is enough: it stays away on the next launch. The ? button brings it back.
+        set_reminder_hidden(self.app_settings, True)
 
     def show_history(self):
         self.findings_page.show_tab(1)
