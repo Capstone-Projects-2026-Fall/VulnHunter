@@ -147,6 +147,7 @@ class ApiConnectorPage(QWidget):
         self.status = QLabel("")
         self.status.setWordWrap(True)
         note = QLabel("Your key stays in memory for this session only and is never saved to disk.")
+        note.setWordWrap(True)
         note.setStyleSheet(f"color: {MUTED}; font-size: 12px;")
 
         card = QFrame()

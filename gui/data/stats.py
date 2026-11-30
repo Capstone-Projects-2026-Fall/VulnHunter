@@ -134,6 +134,23 @@ def tokens_per_finding(scans):
     return (tokens, findings, tokens / findings) if findings else None
 
 
+def cost_per_finding(scans):
+    """(dollars, findings, dollars per finding) over the scans whose cost was measured and that found something, or None.
+
+    Only live scans carry a cost (Claude Code reports it). Demo and imported scans have none and are left out."""
+    cost = 0.0
+    findings = 0
+    for scan in scans:
+        if scan.cost_usd is not None and scan.findings:
+            cost += scan.cost_usd
+            findings += len(scan.findings)
+    return (cost, findings, cost / findings) if findings else None
+
+
+def format_dollars(amount):
+    return f"${amount:.2f}" if amount >= 0.1 else f"${amount:.3f}"
+
+
 def format_count(number):
     return format_tokens(int(round(number)))
 

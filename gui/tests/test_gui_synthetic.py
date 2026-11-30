@@ -1949,3 +1949,16 @@ def test_long_paths_on_cards_can_wrap_instead_of_being_cut_off():
     text = gui.breakable("src/main/java/com/example/very_long_directory_name/File.java")
     assert text.replace("​", "") == "src/main/java/com/example/very_long_directory_name/File.java"
     assert "/​" in text and "_​" in text
+
+
+def test_the_cost_card_shows_a_measured_cost_and_n_a_otherwise(qapp):
+    from gui.data.mock_data import Finding, ScanRecord
+    window = MainWindow()
+    card = window.reports_page.card_values[window.reports_page.COST_CARD]
+    window.reports_page.set_history([])
+    assert card.text() == "n/a"
+    live = ScanRecord("org/a", "Claude Opus", "Live", "Nov 30, 2026",
+                      [Finding("V-1", "High", "t", "a.py:1", "Open", "CWE-78")] * 2, [], cost_usd=3.0)
+    window.reports_page.set_history([live])
+    assert card.text() == "$1.50"  # $3.00 over the 2 findings it reported
+    assert len(window.reports_page._kpi_cards) == 6

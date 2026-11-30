@@ -348,3 +348,18 @@ def test_the_small_chart_still_opens_reports_on_that_repo(qapp):
     assert window.stack.currentIndex() == window.REPORTS
     assert window.reports_page.repo_box.currentText() == "sample-org/payments-api"
     assert window.reports_page.card_values["Done"].text() == "1"
+
+
+def test_cost_per_finding_uses_only_scans_with_a_measured_cost():
+    from gui.data import stats
+    from gui.data.mock_data import Finding, ScanRecord
+
+    def scan(cost, count):
+        return ScanRecord("org/a", "Claude Opus", "Live", "Nov 30, 2026", [Finding(f"V-{i}", "High", "t", "a.py:1", "Open", "CWE-78")
+                                                                      for i in range(count)], [], cost_usd=cost)
+
+    assert stats.cost_per_finding([]) is None
+    assert stats.cost_per_finding([scan(None, 3)]) is None  # demo and imported scans have no cost
+    assert stats.cost_per_finding([scan(2.0, 0)]) is None  # nothing found: nothing to divide by
+    assert stats.cost_per_finding([scan(6.0, 3), scan(None, 10), scan(2.0, 1)]) == (8.0, 4, 2.0)
+    assert stats.format_dollars(2.0) == "$2.00" and stats.format_dollars(0.0456) == "$0.046"

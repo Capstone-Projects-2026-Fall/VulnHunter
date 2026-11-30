@@ -185,3 +185,30 @@ def test_closing_the_window_stops_a_running_scan(qapp, repo, skills, monkeypatch
     window.close()
     assert not worker.isRunning()
     wait_until(lambda: not page.live_running(), 10)
+
+
+def test_a_live_scan_comes_back_after_a_restart_with_what_it_measured(qapp, repo, skills, monkeypatch, tmp_path):
+    from dataclasses import replace
+    ini = str(tmp_path / "live.ini")
+    first = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
+    page = first.scan_page
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
+    page.demo.setChecked(False)
+    page.repo.setText(str(repo))
+    page.credentials_source = lambda provider: {"api_key": KEY, "base_url": ""}
+    page.live_options = {"claude": [sys.executable, str(FAKE)], "skills_dir": skills, "timeout": 60}
+    page.confirm_live = lambda model, name: True
+    page.start_scan()
+    assert wait_until(lambda: not page.live_running())
+    live = first.history[0]
+    assert live.mode == "Live" and live.source
+
+    again = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
+    restored = again.history[0]
+    assert restored.mode == "Live" and restored.source == live.source
+    assert (restored.repo, restored.model, restored.tokens, restored.duration, restored.cost_usd) == \
+        (live.repo, live.model, live.tokens, live.duration, live.cost_usd)
+    assert [f.id for f in restored.findings] == [f.id for f in live.findings]
+
+    again.delete_scan(0)  # deleting it removes it for good
+    assert all(r.source != live.source for r in MainWindow(settings=QSettings(ini, QSettings.IniFormat)).history)

@@ -27,12 +27,12 @@ from PyQt5.QtGui import (
 from PyQt5.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QGridLayout,
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
-    QFileDialog, QMessageBox, QPlainTextEdit, QToolTip, QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate,
+    QFileDialog, QMenu, QMessageBox, QPlainTextEdit, QToolTip, QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate,
     QStyleOptionViewItem, QTabBar, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
     QSizePolicy,
 )
 
-from gui.data import stats
+from gui.data import activity, archives, stats
 from gui.data.agent_logs import LogsError, format_duration, format_tokens, parse_agent_logs
 from gui.data.results_parser import ResultsError, parse_results_folder, record_from_results
 from gui.data.mock_data import (
@@ -886,6 +886,7 @@ class ReportsPage(QWidget):
     logs_requested = pyqtSignal()
     TABS = ("Overview", "Providers", "Quality", "Agents")
     TOKENS_CARD = "Tokens per finding"
+    COST_CARD = "Cost per finding"
 
     def __init__(self):
         super().__init__()
@@ -981,7 +982,9 @@ class ReportsPage(QWidget):
                 ("Disputed", "Findings a reviewer disputed, with a reason."),
                 ("Done", "Fixes that were verified or merged."),
                 (self.TOKENS_CARD, "Tokens used by scans that measured them, divided by the findings those scans "
-                                   "reported. Cost needs prices, so tokens are shown instead.")):
+                                   "reported."),
+                (self.COST_CARD, "The cost Claude Code reported for live scans, divided by the findings those scans "
+                                 "reported. Demo and imported scans have no cost, so they are left out.")):
             card, value = self._kpi_card(name, tip)
             self.card_values[name] = value
             self._kpi_cards.append(card)
@@ -1007,6 +1010,18 @@ class ReportsPage(QWidget):
         self.source_note = QLabel()
         self.source_note.setObjectName("muted")
         self.source_note.setWordWrap(True)
+        activity_card, activity_box = self._card("Recent activity", "Scans, imports and decisions made in this app")
+        self.activity_summary = QLabel()
+        self.activity_summary.setWordWrap(True)
+        self.activity_summary.setStyleSheet("font-weight: 600;")
+        self.activity_rows = QVBoxLayout()
+        self.activity_rows.setSpacing(4)
+        self.activity_empty = QLabel("Nothing has happened yet. Run a scan or open a finding.")
+        self.activity_empty.setObjectName("muted")
+        activity_box.addWidget(self.activity_summary)
+        activity_box.addLayout(self.activity_rows)
+        activity_box.addWidget(self.activity_empty)
+        self.activity_card = activity_card
 
         content = QWidget()
         layout = QVBoxLayout(content)
@@ -1023,9 +1038,30 @@ class ReportsPage(QWidget):
         bottom.addWidget(repo_card, 1)
         layout.addLayout(top)
         layout.addLayout(bottom)
+        layout.addWidget(self.activity_card)
         layout.addWidget(self.source_note)
         layout.addStretch()
         return scrolled(content)
+
+    ACTIVITY_NAMES = (("scan", "scan", "scans"), ("imported", "import", "imports"),
+                      ("fix_accepted", "fix accepted", "fixes accepted"), ("verified", "verified", "verified"),
+                      ("disputed", "dispute", "disputes"), ("deleted", "scan deleted", "scans deleted"))
+
+    def set_activity(self, events, limit=8):
+        """Show the newest events, and how many of each kind happened in the last 7 days."""
+        counts = activity.last_days(events, 7)
+        parts = [f"{counts[kind]} {one if counts[kind] == 1 else many}"
+                 for kind, one, many in self.ACTIVITY_NAMES if counts[kind]]
+        self.activity_summary.setText("Last 7 days: " + ", ".join(parts) if parts else "Last 7 days: no activity")
+        while self.activity_rows.count():
+            item = self.activity_rows.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        for event in activity.recent(events, limit):
+            row = QLabel(f"{activity.when_label(event)}   {event.text}")
+            row.setWordWrap(True)
+            self.activity_rows.addWidget(row)
+        self.activity_empty.setVisible(not events)
 
     AGENT_COLUMNS = ("Agent", "Phase", "Started", "Duration", "Output tokens", "Work tokens", "Tools", "Errors",
                      "Model", "Flags")
@@ -1189,8 +1225,8 @@ class ReportsPage(QWidget):
         self.agent_detail.updateGeometry()
 
     def _arrange_cards(self):
-        """All five cards in a row when there is room, fewer per row when the window is narrow or zoomed."""
-        columns = 5 if self.width() >= 1100 else 3 if self.width() >= 700 else 2
+        """All six cards in a row when there is room, fewer per row when the window is narrow or zoomed."""
+        columns = 6 if self.width() >= 1300 else 3 if self.width() >= 700 else 2
         if columns == self._kpi_columns:
             return
         self._kpi_columns = columns
@@ -1357,6 +1393,8 @@ class ReportsPage(QWidget):
             self.card_values[group].setText(str(number))
         per = stats.tokens_per_finding(stats.scoped_scans(self._history, repo))
         self.card_values[self.TOKENS_CARD].setText(stats.format_count(per[2]) if per else "n/a")
+        cost = stats.cost_per_finding(stats.scoped_scans(self._history, repo))
+        self.card_values[self.COST_CARD].setText(stats.format_dollars(cost[2]) if cost else "n/a")
         self.severity_chart.set_rows([(tier, self._segments(counts), f"{tier}: {self._split_text(counts)}")
                                       for tier, counts in stats.severity_by_status(entries)])
         self.weakness_chart.set_rows([
@@ -1488,9 +1526,9 @@ class HistoryPage(QWidget):
         self.table.setColumnWidth(1, 160)
         self.table.setColumnWidth(2, 120)
         self.table.setColumnWidth(3, 150)
-        self.table.setColumnWidth(4, 115)
-        self.table.setColumnWidth(5, 100)
-        self.table.setColumnWidth(6, 115)
+        self.table.setColumnWidth(4, 130)
+        self.table.setColumnWidth(5, 115)
+        self.table.setColumnWidth(6, 130)
         self.table.setColumnWidth(self.TRASH_COLUMN, 56)
         self._records = []
         self._sort_column = None
@@ -1673,6 +1711,7 @@ class BoardView(QWidget):
         super().__init__()
         self.columns = {}  # group: (heading label, cards layout)
         self.cards = []
+        self._wrapped = []  # the wrapping labels on the cards: each is given the height its text needs
         row = QHBoxLayout()
         row.setSpacing(12)
         for group in STATUS_GROUPS:
@@ -1711,9 +1750,11 @@ class BoardView(QWidget):
         ident.setStyleSheet("color: #8CA3C0; font-weight: 600; font-size: 13px;")
         title = QLabel(breakable(finding.title))
         title.setWordWrap(True)
+        self._wrapped.append(title)
         title.setStyleSheet("font-size: 15px; font-weight: 600;")
         where = QLabel(breakable(f"{repo}  |  {finding.location}"))
         where.setWordWrap(True)
+        self._wrapped.append(where)
         where.setStyleSheet("color: #8CA3C0; font-size: 13px;")
         top = QHBoxLayout()
         top.addWidget(ident)
@@ -1735,6 +1776,7 @@ class BoardView(QWidget):
             card.setParent(None)
             card.deleteLater()
         self.cards = []
+        self._wrapped = []
         counts = dict.fromkeys(STATUS_GROUPS, 0)
         for index, repo, finding in entries:
             group = status_group(finding.status)
@@ -1744,12 +1786,31 @@ class BoardView(QWidget):
             self.cards.append(card)
         for group, (heading, _cards) in self.columns.items():
             heading.setText(f"{group.upper()}  {counts[group]}")
+        QTimer.singleShot(0, self.fit_text)
+
+    def fit_text(self):
+        """Give every wrapping label on a card the height its text needs at the card's width, so no line is cut off."""
+        self.layout().activate()
+        for label in self._wrapped:
+            try:
+                label.setMinimumHeight(label.heightForWidth(max(label.width(), 1)))
+            except RuntimeError:  # the card was replaced meanwhile
+                pass
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_text()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.fit_text()
 
 
 class FindingsPage(QWidget):
     """Findings: a board of every finding (latest scan of each repo) and the list of scan runs, as two tabs."""
     new_scan_requested = pyqtSignal()
     import_requested = pyqtSignal()
+    import_zip_requested = pyqtSignal()
     finding_selected = pyqtSignal(int, str)  # index of the scan in the history, finding id
     ALL_SEVERITIES = "All severities"
     TABS = ("All findings", "Scan runs")
@@ -1778,10 +1839,14 @@ class FindingsPage(QWidget):
         self.import_btn = QPushButton("Import Results")
         self.import_btn.setToolTip("Open the results folder of a VulnHunt scan (the folder with its README.md).")
         self.import_btn.clicked.connect(self.import_requested)
+        self.import_zip_btn = QPushButton("Import zip")
+        self.import_zip_btn.setToolTip("Open a .zip of a VulnHunt results folder.")
+        self.import_zip_btn.clicked.connect(self.import_zip_requested)
         tab_row = QHBoxLayout()
         tab_row.setSpacing(10)
         tab_row.addWidget(self.tabs)
         tab_row.addStretch()
+        tab_row.addWidget(self.import_zip_btn)
         tab_row.addWidget(self.import_btn)
         tab_row.addWidget(self.new_scan_btn)
         self.pages = QStackedWidget()
@@ -1849,7 +1914,7 @@ class FindingsPage(QWidget):
         self.table = make_table(list(self.COLUMNS), sortable=range(len(self.COLUMNS)))
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.setColumnWidth(0, 125)
-        self.table.setColumnWidth(1, 105)
+        self.table.setColumnWidth(1, 125)
         self.table.setColumnWidth(3, 220)
         self.table.setColumnWidth(4, 250)
         self.table.setColumnWidth(5, 130)
@@ -2013,6 +2078,40 @@ def load_import_folders(settings):
     except (TypeError, ValueError):
         return []
     return [p for p in data if isinstance(p, str)] if isinstance(data, list) else []
+
+
+LIVE_KEY = "scans/live"
+
+
+def load_live_meta(settings):
+    """What a live scan measured (model, tokens, time, cost), by results folder, so it survives a restart."""
+    try:
+        data = json.loads(settings.value(LIVE_KEY, "{}", type=str) or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, dict)} if isinstance(data, dict) else {}
+
+
+def save_live_meta(settings, meta):
+    settings.setValue(LIVE_KEY, json.dumps(meta))
+    settings.sync()
+
+
+def live_meta_of(record):
+    return {"repo": record.repo, "model": record.model, "date": record.date, "tokens": record.tokens,
+            "duration": record.duration, "cost_usd": record.cost_usd}
+
+
+def restore_live(record, meta):
+    """A results folder that came from a live scan of this app gets its live details back."""
+    saved = meta.get(record.source)
+    if not saved:
+        return record
+    cost = saved.get("cost_usd")
+    return replace(record, mode="Live", repo=str(saved.get("repo") or record.repo),
+                   model=str(saved.get("model") or record.model), date=str(saved.get("date") or record.date),
+                   tokens=str(saved.get("tokens") or record.tokens), duration=str(saved.get("duration") or record.duration),
+                   cost_usd=float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None)
 
 
 def load_log_folders(settings):
@@ -2506,6 +2605,11 @@ class FindingPanel(QFrame):
         self.action_note = self._body("")
         self.action_note.setObjectName("muted")
         self.action_note.hide()
+        self.history_heading = self._section("History")
+        self.history_label = self._body("")
+        self.history_label.setObjectName("muted")
+        self.history_heading.hide()
+        self.history_label.hide()
 
         self.accept_btn = QPushButton("Accept fix")
         self.accept_btn.setObjectName("primary")
@@ -2584,6 +2688,8 @@ class FindingPanel(QFrame):
         box.addWidget(self.fix_text)
         box.addWidget(self.decision_label)
         box.addWidget(self.action_note)
+        box.addWidget(self.history_heading)
+        box.addWidget(self.history_label)
         box.addSpacing(4)
         box.addLayout(actions)
         box.addWidget(self.decision_form)
@@ -2648,6 +2754,12 @@ class FindingPanel(QFrame):
                 text += f". Context: {finding.note}"
             self.decision_label.setText(text)
         self.decision_label.setVisible(bool(finding.decision))
+
+    def set_history(self, events):
+        """Show what happened to this finding, newest first. Hidden when nothing has."""
+        self.history_label.setText("\n".join(f"{activity.when_label(e)}   {e.text}" for e in events))
+        self.history_heading.setVisible(bool(events))
+        self.history_label.setVisible(bool(events))
 
     def _note(self, text):
         self.action_note.setText(text)
@@ -2885,6 +2997,7 @@ class ScanPage(QWidget):
         self._scan_repo = ""
         self.state_loader = None  # fn(repo, findings): marks findings disputed in earlier sessions
         self.history_source = None  # fn(repo) -> [(label, open findings)]: the scan history behind the small chart
+        self.activity_source = None  # fn(repo, finding id) -> [Event]: what happened to a finding
         self.credentials_source = None  # fn(provider) -> {'api_key', 'base_url', ...}: the saved API settings
         self.confirm_live = self._ask_confirm_live  # fn(model, repo) -> bool: asked before any tokens are spent
         self.live_options = {}  # claude (command), skills_dir, timeout: only tests and unusual setups set these
@@ -2921,6 +3034,12 @@ class ScanPage(QWidget):
         self.demo.setToolTip("Replay sample data. No API key, network or Claude access needed. "
                              "Untick it to run a real scan with your API key.")
         self.demo.setChecked(True)
+        self.browse_btn = QPushButton("Browse")
+        self.browse_btn.setToolTip("Choose a project folder, or a .zip of one, to scan.")
+        browse_menu = QMenu(self.browse_btn)
+        browse_menu.addAction("Choose a folder...", self.browse_folder)
+        browse_menu.addAction("Choose a zip file...", self.browse_zip)
+        self.browse_btn.setMenu(browse_menu)
         self.scan_btn = QPushButton("Scan")
         self.scan_btn.setToolTip("Hunt: look for exploitable vulnerabilities.")
         self.scan_btn.setObjectName("primary")
@@ -2929,6 +3048,7 @@ class ScanPage(QWidget):
         top = QHBoxLayout()
         top.setSpacing(10)
         top.addWidget(self.repo, 1)
+        top.addWidget(self.browse_btn)
         top.addWidget(self.model_box)
         top.addWidget(self.demo)
         top.addWidget(self.scan_btn)
@@ -2937,7 +3057,7 @@ class ScanPage(QWidget):
         self.table = make_table(["ID", "Severity", "Finding", "Location", "Status"], sortable=range(5))
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.setColumnWidth(0, 115)
-        self.table.setColumnWidth(1, 105)
+        self.table.setColumnWidth(1, 125)
         self.table.setColumnWidth(3, 290)
         self.table.setColumnWidth(4, 125)
         self.table.setItemDelegate(SeverityRowDelegate(self.table))
@@ -3138,6 +3258,7 @@ class ScanPage(QWidget):
     def _expand(self, index):
         finding = self._rows[index]
         self.panel = FindingPanel(finding)
+        self._show_history()
         self.panel.changed.connect(self._panel_changed)
         self.panel.resized.connect(self._panel_resized)
         row = index + 1
@@ -3202,11 +3323,50 @@ class ScanPage(QWidget):
             return
         index = self._rows.index(finding)
         self.table.item(index, 4).setText(finding.status)
-        self._size_detail()
         self.finding_changed.emit(self._scan_repo, finding)
+        self._show_history()  # the window has logged the decision by now
+        self._size_detail()
+
+    def _show_history(self):
+        if self.panel is not None and self._expanded is not None and self.activity_source is not None:
+            self.panel.set_history(self.activity_source(self._scan_repo, self._expanded.id))
+
+    def browse_folder(self):
+        """Pick a project folder to scan. Returns the folder, or None if nothing was chosen."""
+        folder = QFileDialog.getExistingDirectory(self, "Choose the project folder to scan", self._browse_start())
+        if folder:
+            self._use_folder(folder)
+            return folder
+        return None
+
+    def browse_zip(self):
+        """Pick a .zip of a project, unpack it safely, and scan the unpacked folder."""
+        path, _filter = QFileDialog.getOpenFileName(self, "Choose a zip file of the project", self._browse_start(),
+                                                    "Zip files (*.zip)")
+        if not path:
+            return None
+        try:
+            folder = archives.safe_extract(path)
+        except archives.ArchiveError as error:
+            self.error_banner.show_message(str(error))
+            return None
+        self._use_folder(str(folder))
+        return str(folder)
+
+    def _browse_start(self):
+        current = self.repo.text().strip()
+        if current and Path(current).expanduser().exists():
+            return str(Path(current).expanduser().parent)
+        return str(Path.home())
+
+    def _use_folder(self, folder):
+        self.error_banner.hide()
+        self.demo.setChecked(False)  # a folder only makes sense for a real scan
+        self.repo.setText(folder)
 
     def _set_inputs_editable(self, editable):
         self.repo.setReadOnly(not editable)
+        self.browse_btn.setEnabled(editable)
         self.model_box.setEnabled(editable)
         self.demo.setEnabled(editable)
         self.scan_btn.setEnabled(editable)
@@ -3507,13 +3667,15 @@ class MainWindow(QMainWindow):
         self.resize(*default_window_size(screen.width(), screen.height()))
         # Newest first; held in memory only. Copies, so decisions never change the sample data.
         self.history = [replace(r, findings=[replace(f) for f in r.findings]) for r in SEED_HISTORY]
-        for folder in reversed(load_import_folders(self.app_settings)):  # earlier imports come back
+        live_meta = load_live_meta(self.app_settings)
+        for folder in reversed(load_import_folders(self.app_settings)):  # earlier imports and live scans come back
             try:
-                self.history.insert(0, record_from_results(parse_results_folder(folder)))
+                self.history.insert(0, restore_live(record_from_results(parse_results_folder(folder)), live_meta))
             except (ResultsError, OSError):
                 pass  # the folder was moved or deleted
         for record in self.history:
             apply_disputes(self.app_settings, record.repo, record.findings)
+        self.activity = activity.load_events(self.app_settings)
         self.agent_runs = []
         for folder in reversed(load_log_folders(self.app_settings)):  # agent logs from earlier sessions
             try:
@@ -3597,6 +3759,7 @@ class MainWindow(QMainWindow):
         self.scan_page.back_requested.connect(self._leave_scan)
         self.findings_page.new_scan_requested.connect(self.new_scan)
         self.findings_page.import_requested.connect(self.import_results)
+        self.findings_page.import_zip_requested.connect(self.import_results_zip)
         self.reports_page.logs_requested.connect(self.import_logs)
         self.scan_page.agents_requested.connect(self.show_agents)
         self.findings_page.finding_selected.connect(self.open_finding)
@@ -3608,12 +3771,14 @@ class MainWindow(QMainWindow):
         self.scan_page.state_loader = lambda repo, findings: apply_disputes(self.app_settings, repo, findings)
         self.scan_page.finding_changed.connect(self._on_finding_changed)
         self.scan_page.credentials_source = self.connector_page.get_settings
+        self.scan_page.activity_source = lambda repo, finding_id: activity.for_finding(self.activity, repo, finding_id)
         self.scan_page.api_key_needed.connect(self.show_api_settings)
         self.scan_page.history_source = lambda repo: stats.open_over_time(self.history, repo)
         self.scan_page.repo_chart_requested.connect(self.show_repo_burndown)
         self.history_page.refresh(self.history)
         self.reports_page.set_agent_runs(self.agent_runs)
         self.reports_page.set_history(self.history)
+        self.reports_page.set_activity(self.activity)
         self._apply_zoom(self.DEFAULT_ZOOM)
 
     def show_home(self):
@@ -3639,9 +3804,21 @@ class MainWindow(QMainWindow):
         self.findings_page.show_tab(self._scan_origin)
         self._navigate_to(self.FINDINGS)
 
+    def log_event(self, event):
+        """Add one event to the activity history, keep it for next time, and refresh Reports."""
+        if event is None:
+            return
+        self.activity = activity.add(self.activity, event)
+        activity.save_events(self.app_settings, self.activity)
+        self.reports_page.set_activity(self.activity)
+
     def _on_finding_changed(self, repo, finding):
         if finding.decision == "Disputed":  # disputes are remembered between sessions
             save_dispute(self.app_settings, repo, finding)
+        event = activity.finding_event(repo, finding)
+        last = activity.for_finding(self.activity, repo, finding.id, 1)
+        if event is not None and not (last and last[0].kind == event.kind and last[0].text == event.text):
+            self.log_event(event)  # a change that is not a new decision (a note opening) logs nothing
 
     def show_repo_burndown(self, repo):
         """Open the Reports page on one repo's burndown (the big version of the scan page's chart)."""
@@ -3748,8 +3925,9 @@ class MainWindow(QMainWindow):
         if not folder:
             return None
         try:
-            record = record_from_results(parse_results_folder(folder))
-        except ResultsError as error:
+            folder = self._results_folder_for(folder)
+            record = restore_live(record_from_results(parse_results_folder(folder)), load_live_meta(self.app_settings))
+        except (ResultsError, archives.ArchiveError) as error:
             QMessageBox.warning(self, "Import results", str(error))
             return None
         self.app_settings.setValue(IMPORT_DIR_KEY, str(Path(folder).parent))
@@ -3763,8 +3941,29 @@ class MainWindow(QMainWindow):
         self.findings_page.refresh(self.history)
         self.reports_page.set_history(self.history)
         self.reports_page.set_agent_runs(self.agent_runs)
+        self.log_event(activity.scan_event(record))
         self.open_record(0)
         return record
+
+    @staticmethod
+    def _results_folder_for(path):
+        """The results folder behind what was chosen: the folder itself, its README.md, or a zip of it."""
+        chosen = Path(path)
+        if chosen.is_file():
+            if chosen.suffix.lower() == ".zip":
+                return str(archives.safe_extract(chosen))
+            if chosen.name.lower() == "readme.md":
+                return str(chosen.parent)
+            raise ResultsError("Choose a results folder, a .zip of one, or its README.md.")
+        return str(chosen)
+
+    def import_results_zip(self):
+        start = self.app_settings.value(IMPORT_DIR_KEY, "", type=str)
+        if not start or not Path(start).is_dir():
+            start = str(Path.home() / "Downloads" if (Path.home() / "Downloads").is_dir() else Path.home())
+        path, _filter = QFileDialog.getOpenFileName(self, "Choose a zip of a VulnHunt results folder", start,
+                                                    "Zip files (*.zip)")
+        return self.import_results(path) if path else None
 
     def _link_logs(self):
         """Give each scan the tokens and duration of the agent logs that carry its run id."""
@@ -3812,9 +4011,13 @@ class MainWindow(QMainWindow):
         """Remove a scan (already confirmed) from the history and the findings board."""
         if 0 <= index < len(self.history):
             source = self.history[index].source
-            if source:  # an imported scan stays gone after a restart
+            if source:  # an imported or live scan stays gone after a restart
                 save_import_folders(self.app_settings,
                                     [p for p in load_import_folders(self.app_settings) if p != source])
+                meta = load_live_meta(self.app_settings)
+                if meta.pop(source, None) is not None:
+                    save_live_meta(self.app_settings, meta)
+            self.log_event(activity.deleted_event(self.history[index]))
             del self.history[index]
             self.history_page.refresh(self.history)
             self.findings_page.refresh(self.history)
@@ -3828,6 +4031,12 @@ class MainWindow(QMainWindow):
         self.history.insert(0, record)
         self.history_page.refresh(self.history)
         self.reports_page.set_history(self.history)  # a new scan, possibly of a new repo, changes every number
+        self.log_event(activity.scan_event(record))
+        if record.mode == "Live" and record.source:  # a live scan's report is on disk: bring it back next launch
+            save_import_folders(self.app_settings, [record.source] + load_import_folders(self.app_settings))
+            meta = load_live_meta(self.app_settings)
+            meta[record.source] = live_meta_of(record)
+            save_live_meta(self.app_settings, meta)
 
     def _clamp_zoom(self, zoom):
         bounded_zoom = max(self.MIN_ZOOM, min(self.MAX_ZOOM, zoom))
