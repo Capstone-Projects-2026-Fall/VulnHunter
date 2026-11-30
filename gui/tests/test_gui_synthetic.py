@@ -1916,3 +1916,36 @@ def test_sortable_columns_show_a_small_arrow_and_others_do_not(qapp):
     assert findings.table.horizontalHeader().active_order(1) is None
     for table in tables:  # painting with and without an active column does not fail
         table.horizontalHeader().grab()
+
+
+def test_board_view_groups_findings_into_status_columns_and_opens_a_card(qapp):
+    from gui.data.mock_data import STATUS_GROUPS, status_group
+    window = MainWindow()
+    page = window.findings_page
+    page.refresh(window.history)
+    list_total = len(page._shown)
+    assert page.view.currentIndex() == 0 and page.view_buttons["List"].isChecked()
+    chosen = []
+    page.finding_selected.connect(lambda index, finding_id: chosen.append((index, finding_id)))
+
+    page.set_view("Board")
+    assert page.view.currentIndex() == 1 and page.view_buttons["Board"].isChecked()
+    assert not page.view_buttons["List"].isChecked() and page.chips["Open"].isHidden()
+    assert len(page.board.cards) == list_total  # the same findings, as cards
+    for group in STATUS_GROUPS:
+        expected = sum(status_group(e[2].status) == group for e in page._shown)
+        assert page.board.columns[group][0].text() == f"{group.upper()}  {expected}"
+    page.board.cards[0].clicked.emit()
+    assert chosen == [(page._shown[0][0], page._shown[0][2].id)]
+
+    page.severity_filter.setCurrentText("High")  # the filters apply to the board too
+    assert len(page.board.cards) == len(page._shown) and len(page.board.cards) < list_total
+    page.severity_filter.setCurrentIndex(0)
+    page.set_view("List")
+    assert page.view.currentIndex() == 0 and not page.chips["Open"].isHidden() and page.board.cards == []
+
+
+def test_long_paths_on_cards_can_wrap_instead_of_being_cut_off():
+    text = gui.breakable("src/main/java/com/example/very_long_directory_name/File.java")
+    assert text.replace("​", "") == "src/main/java/com/example/very_long_directory_name/File.java"
+    assert "/​" in text and "_​" in text

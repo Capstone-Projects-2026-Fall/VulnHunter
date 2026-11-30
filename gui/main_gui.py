@@ -1657,6 +1657,95 @@ class HistoryPage(QWidget):
         return (0, value.casefold())
 
 
+def breakable(text):
+    """Text that may wrap after slashes and dots, so a long path never runs past the edge of a card."""
+    for mark in ("/", "\\", ".", "_", "-"):
+        text = text.replace(mark, mark + "\u200b")
+    return text
+
+
+class BoardView(QWidget):
+    """The findings as a board: one column per status group, one card per finding. Click a card to open it."""
+    card_clicked = pyqtSignal(int, str)  # index of the scan in the history, finding id
+    COLUMN_WIDTH = 250
+
+    def __init__(self):
+        super().__init__()
+        self.columns = {}  # group: (heading label, cards layout)
+        self.cards = []
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        for group in STATUS_GROUPS:
+            column = QFrame()
+            column.setObjectName("boardColumn")
+            column.setStyleSheet("QFrame#boardColumn { background: #0B1627; border: 1px solid #15263F; border-radius: 12px; }"
+                                 "QFrame#boardColumn QLabel { background: transparent; }")
+            column.setMinimumWidth(self.COLUMN_WIDTH)
+            column.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # equal widths
+            heading = QLabel()
+            heading.setStyleSheet(f"color: {STATUS_COLORS[group]}; font-weight: 700; font-size: 15px;")
+            cards = QVBoxLayout()
+            cards.setSpacing(8)
+            box = QVBoxLayout(column)
+            box.setContentsMargins(10, 10, 10, 10)
+            box.setSpacing(10)
+            box.addWidget(heading)
+            box.addLayout(cards)
+            box.addStretch()
+            row.addWidget(column, 1)
+            self.columns[group] = (heading, cards)
+        content = QWidget()
+        content.setLayout(row)
+        self.scroll = scrolled(content)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.scroll)
+
+    def _card(self, index, repo, finding):
+        card = ClickableCard()
+        colours = SEVERITY_COLORS.get(finding.severity, ("#1C2A44", "#B7C6DD"))
+        badge = QLabel(finding.severity)
+        badge.setStyleSheet(f"background: {colours[0]}; color: {colours[1]}; border-radius: 8px; padding: 2px 8px;"
+                            "font-weight: 600; font-size: 13px;")
+        ident = QLabel(finding.id)
+        ident.setStyleSheet("color: #8CA3C0; font-weight: 600; font-size: 13px;")
+        title = QLabel(breakable(finding.title))
+        title.setWordWrap(True)
+        title.setStyleSheet("font-size: 15px; font-weight: 600;")
+        where = QLabel(breakable(f"{repo}  |  {finding.location}"))
+        where.setWordWrap(True)
+        where.setStyleSheet("color: #8CA3C0; font-size: 13px;")
+        top = QHBoxLayout()
+        top.addWidget(ident)
+        top.addStretch()
+        top.addWidget(badge)
+        box = QVBoxLayout(card)
+        box.setContentsMargins(12, 10, 12, 10)
+        box.setSpacing(6)
+        box.addLayout(top)
+        box.addWidget(title)
+        box.addWidget(where)
+        card.setToolTip(f"{finding.id}: {finding.title}\n{repo}  |  {finding.location}\nStatus: {finding.status}")
+        card.clicked.connect(lambda i=index, f=finding.id: self.card_clicked.emit(i, f))
+        return card
+
+    def set_entries(self, entries):
+        """entries: (history index, repo, finding), already in the order to show."""
+        for card in self.cards:
+            card.setParent(None)
+            card.deleteLater()
+        self.cards = []
+        counts = dict.fromkeys(STATUS_GROUPS, 0)
+        for index, repo, finding in entries:
+            group = status_group(finding.status)
+            counts[group] += 1
+            card = self._card(index, repo, finding)
+            self.columns[group][1].addWidget(card)
+            self.cards.append(card)
+        for group, (heading, _cards) in self.columns.items():
+            heading.setText(f"{group.upper()}  {counts[group]}")
+
+
 class FindingsPage(QWidget):
     """Findings: a board of every finding (latest scan of each repo) and the list of scan runs, as two tabs."""
     new_scan_requested = pyqtSignal()
@@ -1743,6 +1832,19 @@ class FindingsPage(QWidget):
             chips.addWidget(chip)
         chips.addStretch()
         self.chips["All"].setChecked(True)
+        # List or Board: the same findings, as a table or as columns of cards.
+        self.view_buttons = {}
+        for name in ("List", "Board"):
+            button = QPushButton(name)
+            button.setObjectName("chip")
+            button.setCheckable(True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setToolTip("Every finding in a table" if name == "List" else "One column per status, one card per finding")
+            button.clicked.connect(lambda _checked=False, n=name: self.set_view(n))
+            self.view_buttons[name] = button
+            chips.addWidget(button)
+        self.view_buttons["List"].setChecked(True)
+        self._chips_layout = chips
 
         self.table = make_table(list(self.COLUMNS), sortable=range(len(self.COLUMNS)))
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
@@ -1758,10 +1860,15 @@ class FindingsPage(QWidget):
         header.setContextMenuPolicy(Qt.CustomContextMenu)
         header.customContextMenuRequested.connect(self._clear_sort)
         self.table.cellClicked.connect(self._choose)
+        self.board = BoardView()
+        self.board.card_clicked.connect(self.finding_selected)
+        self.view = QStackedWidget()
+        self.view.addWidget(self.table)
+        self.view.addWidget(self.board)
         self.empty = QLabel("No findings match these filters.")
         self.empty.setObjectName("muted")
         self.empty.setAlignment(Qt.AlignCenter)
-        note = QLabel("Sample data. Click a finding to open it in its scan. Click a column header to sort.")
+        note = QLabel("Sample data. Click a finding to open it in its scan. Click a column title to sort.")
         note.setObjectName("muted")
 
         layout = QVBoxLayout(page)
@@ -1769,10 +1876,20 @@ class FindingsPage(QWidget):
         layout.setSpacing(12)
         layout.addLayout(toolbar)
         layout.addLayout(chips)
-        layout.addWidget(self.table, 1)
+        layout.addWidget(self.view, 1)
         layout.addWidget(self.empty)
         layout.addWidget(note)
         return page
+
+    def set_view(self, name):
+        """Show the findings as a List (table) or a Board (cards in status columns)."""
+        board = name == "Board"
+        for label, button in self.view_buttons.items():
+            button.setChecked(label == name)
+        for chip in self.chips.values():  # the board's columns already show the status
+            chip.setVisible(not board)
+        self.view.setCurrentIndex(1 if board else 0)
+        self._render()
 
     def refresh(self, history):
         """Rebuild from the scan history (newest first): the latest scan of each repo counts."""
@@ -1829,11 +1946,13 @@ class FindingsPage(QWidget):
         self.chips["All"].setText(f"All {len(matching)}")
         for group in STATUS_GROUPS:
             self.chips[group].setText(f"{group} {sum(status_group(e[2].status) == group for e in matching)}")
-        shown = [e for e in matching if self._status is None or status_group(e[2].status) == self._status]
+        board = self.view.currentIndex() == 1
+        shown = [e for e in matching if board or self._status is None or status_group(e[2].status) == self._status]
         field = self._sort_field or "severity"
         shown.sort(key=lambda e: finding_sort_key(e[2], field, e[1]),
                    reverse=self._sort_field is not None and self._sort_order == Qt.DescendingOrder)
         self._shown = shown
+        self.board.set_entries(shown if board else [])
 
         self.table.setRowCount(len(shown))
         for row, (_index, repo_name_, f) in enumerate(shown):
