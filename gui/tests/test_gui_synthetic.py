@@ -991,36 +991,27 @@ def test_history_filters_keep_their_choice_when_a_scan_is_added(qapp):
 # Stats: aggregate burndown with a repo filter
 
 def test_reports_page_shows_the_aggregate_then_one_repo(qapp):
-    from gui.data.mock_data import BURNDOWN_BY_REPO, burndown_series, burndown_totals
+    from gui.data.mock_data import SEED_HISTORY
     reports = gui.ReportsPage()
+    reports.set_history(SEED_HISTORY)
     assert reports.repo_box.itemText(0) == "All repos"
-    open_now, closed, total = burndown_totals(burndown_series())
-    assert [reports.card_values[k].text() for k in ("Open", "Closed", "Total")] == [
-        str(open_now), str(closed), str(total)]
-    assert [v for _, v in reports.chart.points] == [
-        sum(week) for week in zip(*BURNDOWN_BY_REPO.values())]
-
+    assert [reports.card_values[k].text() for k in ("Open", "In progress", "Disputed", "Done")] == ["4", "1", "0", "3"]
     reports.repo_box.setCurrentText("sample-org/payments-api")
-    assert [v for _, v in reports.chart.points] == BURNDOWN_BY_REPO["sample-org/payments-api"]
-    assert reports.card_values["Total"].text() == "1"
+    assert [reports.card_values[k].text() for k in ("Open", "In progress", "Disputed", "Done")] == ["0", "0", "0", "1"]
     reports.chart.resize(900, 400)
     assert not reports.chart.grab().isNull()
 
 
-def test_reports_tabs_cost_card_and_severity_bars(qapp):
-    from gui.data.mock_data import open_by_severity, sample_repo_findings
+def test_reports_tabs_and_cards(qapp):
     reports = gui.ReportsPage()
     assert [reports.tabs.tabText(i) for i in range(reports.tabs.count())] == ["Overview", "Providers", "Quality", "Agents"]
-    assert reports.card_values["Cost per confirmed finding"].text() == "n/a"
-    counts = open_by_severity(sample_repo_findings())
-    for tier in gui.SEVERITY_ORDER:
-        assert reports.severity_values[tier].text() == str(counts.get(tier, 0))
-        assert reports.severity_bars[tier].isHidden() == (tier not in counts)
-    reports.repo_box.setCurrentText("sample-org/payments-api")
-    assert all(v.text() == "0" for v in reports.severity_values.values())
+    assert reports.card_values["Tokens per finding"].text() == "n/a"  # no scans yet, so nothing to divide
     for index in (1, 2, 3):
         reports.tabs.setCurrentIndex(index)
         assert reports.pages.currentIndex() == index
+    assert reports.repo_box.isHidden()  # the Agents tab is about one run, not a repo
+    reports.tabs.setCurrentIndex(0)
+    assert not reports.repo_box.isHidden()
 
 
 def test_providers_empty_state_starts_a_comparison(qapp):
@@ -1032,12 +1023,14 @@ def test_providers_empty_state_starts_a_comparison(qapp):
 
 
 def test_open_by_severity_and_cwe_helpers():
-    from gui.data.mock_data import cwe_name, cwe_url, open_by_severity, sample_repo_findings
+    from gui.data import stats
+    from gui.data.mock_data import SEED_HISTORY, cwe_name, cwe_url, open_by_severity
     assert cwe_url("CWE-78") == "https://cwe.mitre.org/data/definitions/78.html"
     assert cwe_url("nonsense") == "" and cwe_url("") == ""
     assert cwe_name("CWE-78") == "OS command injection" and cwe_name("CWE-1") == ""
-    assert open_by_severity(sample_repo_findings()) == {"High": 3, "Low": 2}
-    assert open_by_severity(sample_repo_findings("sample-org/payments-api")) == {}
+    latest = [f for _scan, f in stats.scoped_entries(SEED_HISTORY)]
+    assert open_by_severity(latest) == {"High": 3, "Low": 2}
+    assert open_by_severity([f for _s, f in stats.scoped_entries(SEED_HISTORY, "sample-org/payments-api")]) == {}
 
 
 def test_only_the_scan_page_has_a_breadcrumb(qapp):
@@ -1059,14 +1052,6 @@ def test_only_the_scan_page_has_a_breadcrumb(qapp):
     assert window.scan_page.breadcrumb.current.text() == "New scan"
 
 
-def test_all_repos_burndown_is_the_sum_of_the_repos():
-    from gui.data.mock_data import BURNDOWN_BY_REPO, burndown_series
-    total = [v for _, v in burndown_series()]
-    for week, value in enumerate(total):
-        assert value == sum(series[week] for series in BURNDOWN_BY_REPO.values())
-    assert burndown_series("not a sample repo") == burndown_series("sample-org/sample-backend")
-
-
 def test_burndown_chart_handles_edge_data(qapp):
     for compact in (False, True):
         for points in ([], [("Week 1", 0)], [("Week 1", 3)], [("A", 40), ("B", 0)]):
@@ -1077,22 +1062,27 @@ def test_burndown_chart_handles_edge_data(qapp):
 
 # Scan view: per-repo chart and collapsible log
 
-def test_scan_page_shows_a_repo_burndown_after_a_scan(qapp):
-    from gui.data.mock_data import burndown_series
-    page = ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
-    assert page.repo_chart.points == []
-    run_demo_scan(page)
-    assert page.repo_chart.points == burndown_series("sample-org/sample-backend")
+def test_scan_page_chart_comes_from_the_scan_history(qapp):
+    from gui.data import stats
+    window = MainWindow()
+    page = window.scan_page
+    assert page.repo_chart.points == [] and page.repo_chart.ideal is False
+    before = len(stats.open_over_time(window.history, "sample-org/sample-backend"))
+    run_demo_scan(page)  # a blank repo box scans the sample repo
+    assert page.repo_chart.points == stats.open_over_time(window.history, "sample-org/sample-backend")
+    assert len(page.repo_chart.points) == before + 1  # the scan just run is the newest point
+    assert page.chart_note.text() == "Open findings after each scan"
     page.reset()
     assert page.repo_chart.points == []
 
 
-def test_opening_a_past_scan_shows_that_repos_burndown(qapp):
-    from gui.data.mock_data import burndown_series
+def test_opening_a_past_scan_shows_that_repos_history(qapp):
+    from gui.data import stats
     window = MainWindow()
     row = next(i for i, r in enumerate(window.history) if r.repo == "sample-org/payments-api")
     window.open_record(row)
-    assert window.scan_page.repo_chart.points == burndown_series("sample-org/payments-api")
+    assert window.scan_page.repo_chart.points == stats.open_over_time(window.history, "sample-org/payments-api")
+    assert window.scan_page.repo_chart.points == [("Oct 20", 0)]  # its one finding was verified
 
 
 def test_scan_log_is_collapsed_until_asked_for(qapp):
@@ -1462,7 +1452,7 @@ def test_clicking_the_small_chart_opens_the_big_one_for_that_repo(qapp):
     page.repo_chart_card.clicked.emit()
     assert window.stack.currentIndex() == window.REPORTS
     assert window.reports_page.repo_box.currentText() == "sample-org/sample-backend"
-    assert [v for _, v in window.reports_page.chart.points] == [7, 7, 6, 6, 5, 5]
+    assert window.reports_page.chart.points  # the open-findings chart is drawn from the scan history
     window.go_back()
     assert window.stack.currentIndex() == window.SCAN  # the scan page is still there
 
@@ -1501,10 +1491,11 @@ def test_clickable_card_is_a_button_like_card(qapp):
     card.close()
 
 
-def test_burndown_repo_key_falls_back_to_the_sample_repo():
-    from gui.data.mock_data import burndown_repo_key
-    assert burndown_repo_key("sample-org/payments-api") == "sample-org/payments-api"
-    assert burndown_repo_key("github.com/anything") == "sample-org/sample-backend"
+def test_nothing_in_the_app_is_a_fixed_burndown_series():
+    from gui.data import mock_data
+    for name in ("BURNDOWN_BY_REPO", "BURNDOWN_WEEKS", "burndown_series", "burndown_totals", "burndown_repo_key",
+                 "sample_repo_findings"):
+        assert not hasattr(mock_data, name), name
 
 
 # Findings board, tabs and Dispute
@@ -1707,11 +1698,11 @@ def test_reports_cards_wrap_when_the_window_is_narrow(qapp):
     reports = gui.ReportsPage()
     reports.resize(700, 800)
     reports._arrange_cards()
-    assert {reports.strip.getItemPosition(i)[0] for i in range(4)} == {0, 1}  # two rows of two
+    assert {reports.strip.getItemPosition(i)[0] for i in range(5)} == {0, 1}  # three, then two
     assert reports.minimumSizeHint().width() < 1000  # nothing forces the page wide
     reports.resize(1300, 800)
     reports._arrange_cards()
-    assert {reports.strip.getItemPosition(i)[0] for i in range(4)} == {0}  # one row of four
+    assert {reports.strip.getItemPosition(i)[0] for i in range(5)} == {0}  # one row of five
 
 
 def test_report_tabs_have_room_for_their_labels(qapp):
@@ -1865,3 +1856,34 @@ def test_no_scans_left_after_deleting_every_one(qapp, monkeypatch):
     assert window.history_page.summary.text() == "0 scans · 0 findings · 0 verified"
     window.findings_page.refresh(window.history)
     assert window.findings_page.table.rowCount() == 0 and not window.findings_page.empty.isHidden()
+
+
+def test_the_small_chart_opens_reports_on_the_repo_that_was_scanned(qapp):
+    window = MainWindow()
+    window.new_scan()
+    page = window.scan_page
+    page.repo.setText("acme/new-repo")
+    run_demo_scan(page)
+    assert page.repo_chart.points == [(page.repo_chart.points[0][0], 5)]  # open or in progress: 5 of the 7
+    page.repo_chart_card.clicked.emit()
+    assert window.stack.currentIndex() == window.REPORTS
+    reports = window.reports_page
+    assert reports.repo_box.currentText() == "acme/new-repo"
+    assert [reports.card_values[k].text() for k in ("Open", "In progress", "Disputed", "Done")] == ["4", "1", "0", "2"]
+
+
+def test_decisions_show_up_in_the_scan_pages_chart_next_time_it_opens(qapp):
+    window = MainWindow()
+    run_demo_scan(window.scan_page)
+    row = next(i for i, f in enumerate(window.scan_page._rows) if f.id == "VULN-005")
+    window.scan_page._on_row_clicked(row, 0)
+    open_before = window.scan_page.repo_chart.points[-1][1]
+    window.scan_page.panel.accept_btn.click()  # still open (in progress), so the count holds
+    assert window.history[0].findings[row].status == "Fix accepted"
+    window.open_record(0)
+    assert window.scan_page.repo_chart.points[-1][1] == open_before
+    verify_row = next(i for i, f in enumerate(window.scan_page._rows) if f.id == "VULN-005")
+    window.scan_page._on_row_clicked(verify_row, 0)
+    window.scan_page.panel.verify_btn.click()  # verified: now closed
+    window.open_record(0)
+    assert window.scan_page.repo_chart.points[-1][1] == open_before - 1

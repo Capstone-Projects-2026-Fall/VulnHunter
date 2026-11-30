@@ -32,14 +32,15 @@ from PyQt5.QtWidgets import (
     QSizePolicy,
 )
 
+from gui.data import stats
 from gui.data.agent_logs import LogsError, format_duration, format_tokens, parse_agent_logs
 from gui.data.results_parser import ResultsError, parse_results_folder, record_from_results
 from gui.data.mock_data import (
-    ALL_REPOS, BURNDOWN_BY_REPO, DISABLED_MODELS, HUNT_PHASE, DISPUTE_REASONS,
+    ALL_REPOS, DISABLED_MODELS, HUNT_PHASE, DISPUTE_REASONS,
     MODEL_IDS, REPO_URL, SAMPLE_FINDINGS, SAMPLE_OUTPUT, SCAN_PHASES, SCAN_PHRASES, SEED_HISTORY,
-    SEVERITY_ORDER, ScanRecord, burndown_series, burndown_totals, code_url, phase_of_line,
-    burndown_repo_key, cwe_name, cwe_url, latest_scan_indexes, open_by_severity, result_level, sample_fix,
-    repo_name, sample_issue, sample_repo_findings, sample_snippet, severity_summary, split_location, status_group,
+    SEVERITY_ORDER, ScanRecord, code_url, phase_of_line,
+    cwe_name, cwe_url, latest_scan_indexes, result_level, sample_fix,
+    repo_name, sample_issue, sample_snippet, severity_summary, split_location, status_group,
     STATUS_GROUPS, finding_sort_key, severity_rank,
 )
 from llm_connector.conn_all_llm import LLMConnector
@@ -548,9 +549,10 @@ class BurndownChart(QWidget):
     """Open findings over time, drawn with QPainter (no chart library needed)."""
     LINE, IDEAL, GRID, TEXT = "#38BDF8", "#7F93AD", "#243B5C", "#E6EEF8"
 
-    def __init__(self, points=(), compact=False):
+    def __init__(self, points=(), compact=False, ideal=True):
         super().__init__()
         self.compact = compact
+        self.ideal = ideal  # the dashed line down to zero
         self.points = list(points)  # [(label, open_count), ...]
         self.setMinimumHeight(110 if compact else 300)
 
@@ -560,6 +562,10 @@ class BurndownChart(QWidget):
 
     def paintEvent(self, _event):
         if not self.points:
+            if not self.compact:
+                p = QPainter(self)
+                p.setPen(QColor("#7F93AD"))
+                p.drawText(self.rect(), Qt.AlignCenter, "No scans yet")
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -584,8 +590,10 @@ class BurndownChart(QWidget):
             p.drawText(QRectF(0, y - 10, left - 6, 20), Qt.AlignRight | Qt.AlignVCenter, str(tick))
 
         last = len(self.points) - 1
-        p.setPen(QPen(QColor(self.IDEAL), 1.5, Qt.DashLine))
-        p.drawLine(point(0, self.points[0][1]), point(last, 0))
+        every = max(1, -(-len(self.points) // max(int(plot.width() // (34 if self.compact else 70)), 2)))
+        if self.ideal:
+            p.setPen(QPen(QColor(self.IDEAL), 1.5, Qt.DashLine))
+            p.drawLine(point(0, self.points[0][1]), point(last, 0))
         p.setPen(QPen(QColor(self.LINE), 2 if self.compact else 3))
         for i in range(last):
             p.drawLine(point(i, self.points[i][1]), point(i + 1, self.points[i + 1][1]))
@@ -596,20 +604,21 @@ class BurndownChart(QWidget):
             p.setPen(QPen(QColor(self.LINE), 1))
             p.drawEllipse(pos, radius, radius)
             p.setPen(QColor(self.TEXT))
-            axis_label = label.replace("Week ", "W") if self.compact else label
-            p.drawText(QRectF(pos.x() - 30, plot.bottom() + 4, 60, 18), Qt.AlignCenter, axis_label)
-            if not self.compact:
-                p.drawText(QRectF(pos.x() - 20, pos.y() - 30, 40, 20), Qt.AlignCenter, str(value))
+            if i % every == 0 or i == last:
+                p.drawText(QRectF(pos.x() - 30, plot.bottom() + 4, 60, 18), Qt.AlignCenter, label)
+                if not self.compact:
+                    p.drawText(QRectF(pos.x() - 20, pos.y() - 30, 40, 20), Qt.AlignCenter, str(value))
 
         if not self.compact:
             p.setPen(QPen(QColor(self.LINE), 3))
             p.drawLine(QPointF(left, 16), QPointF(left + 28, 16))
             p.setPen(QColor(self.TEXT))
             p.drawText(QRectF(left + 36, 4, 160, 24), Qt.AlignLeft | Qt.AlignVCenter, "Open findings")
-            p.setPen(QPen(QColor(self.IDEAL), 2, Qt.DashLine))
-            p.drawLine(QPointF(left + 200, 16), QPointF(left + 228, 16))
-            p.setPen(QColor(self.TEXT))
-            p.drawText(QRectF(left + 236, 4, 200, 24), Qt.AlignLeft | Qt.AlignVCenter, "Ideal burndown")
+            if self.ideal:
+                p.setPen(QPen(QColor(self.IDEAL), 2, Qt.DashLine))
+                p.drawLine(QPointF(left + 200, 16), QPointF(left + 228, 16))
+                p.setPen(QColor(self.TEXT))
+                p.drawText(QRectF(left + 236, 4, 200, 24), Qt.AlignLeft | Qt.AlignVCenter, "Ideal burndown")
 
 
 PHASE_COLORS = {
@@ -725,12 +734,102 @@ class AgentTimeline(QWidget):
         super().mousePressEvent(event)
 
 
+STATUS_COLORS = {"Open": "#F87171", "In progress": "#F5C451", "Disputed": "#A78BFA", "Done": "#4ADE80"}
+
+
+def status_legend():
+    """A one-line colour key for the four status groups."""
+    label = QLabel("   ".join(f'<span style="color:{colour}">■</span> {name}' for name, colour in STATUS_COLORS.items()))
+    label.setTextFormat(Qt.RichText)
+    label.setObjectName("muted")
+    return label
+
+
+class BarChart(QWidget):
+    """Horizontal bars, one row per label, each bar made of coloured segments (drawn with QPainter)."""
+    ROW, LABEL, RIGHT = 30, 260, 80
+    TEXT, MUTED = "#E6EEF8", "#7F93AD"
+
+    def __init__(self, empty_text="Nothing to show yet"):
+        super().__init__()
+        self.rows = []
+        self.empty_text = empty_text
+        self.setMinimumHeight(70)
+
+    def set_rows(self, rows):
+        """rows: [(label, [(value, colour), ...], tooltip, value text)]; the last two are optional."""
+        self.rows = []
+        for row in rows:
+            segments = [(v, c) for v, c in row[1]]
+            tooltip = row[2] if len(row) > 2 else ""
+            text = row[3] if len(row) > 3 and row[3] is not None else str(sum(v for v, _c in segments))
+            self.rows.append((row[0], segments, tooltip, text))
+        self.setMinimumHeight(max(self.ROW * len(self.rows) + 6, 70))
+        self.updateGeometry()
+        self.update()
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setFont(QFont("Segoe UI", 9))
+        if not self.rows:
+            p.setPen(QColor(self.MUTED))
+            p.drawText(self.rect(), Qt.AlignCenter, self.empty_text)
+            return
+        metrics = QFontMetrics(p.font())
+        peak = max((sum(v for v, _c in segments) for _l, segments, _t, _x in self.rows), default=0) or 1
+        plot = max(self.width() - self.LABEL - self.RIGHT, 1)
+        for index, (label, segments, _tip, text) in enumerate(self.rows):
+            top = index * self.ROW
+            p.setPen(QColor(self.TEXT))
+            p.drawText(QRectF(0, top, self.LABEL - 12, self.ROW), Qt.AlignLeft | Qt.AlignVCenter,
+                       metrics.elidedText(label, Qt.ElideRight, self.LABEL - 12))
+            total = sum(v for v, _c in segments)
+            width = max(plot * total / peak, 6) if total else 0
+            bar = QRectF(self.LABEL, top + 7, width, self.ROW - 14)
+            if total:
+                clip = QPainterPath()
+                clip.addRoundedRect(bar, 4, 4)
+                p.save()
+                p.setClipPath(clip)
+                x = bar.left()
+                for value, colour in segments:
+                    if value > 0:
+                        w = width * value / total
+                        p.fillRect(QRectF(x, bar.top(), w, bar.height()), QColor(colour))
+                        x += w
+                p.restore()
+            p.setPen(QColor(self.TEXT))
+            p.drawText(QRectF(self.LABEL + width + 8, top, self.RIGHT + 40, self.ROW), Qt.AlignLeft | Qt.AlignVCenter, text)
+
+    def event(self, event):
+        if event.type() == QEvent.ToolTip:
+            row = int(event.pos().y() // self.ROW)
+            if 0 <= row < len(self.rows) and self.rows[row][2]:
+                QToolTip.showText(event.globalPos(), self.rows[row][2], self)
+            else:
+                QToolTip.hideText()
+            return True
+        return super().event(event)
+
+
+def scrolled(content):
+    """Wrap a page in a scroll area that keeps the app's background."""
+    content.setObjectName("scrolledContent")
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.NoFrame)
+    scroll.setWidget(content)
+    scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget#scrolledContent { background: transparent; }")
+    return scroll
+
+
 class ReportsPage(QWidget):
-    """Reports: Overview, Providers and Quality tabs. Everything here is invented sample data."""
+    """Reports: Overview, Providers, Quality and Agents. Every number is worked out from the scans in the app."""
     new_scan_requested = pyqtSignal()
     logs_requested = pyqtSignal()
     TABS = ("Overview", "Providers", "Quality", "Agents")
-    BAR_WIDTH = 220
+    TOKENS_CARD = "Tokens per finding"
 
     def __init__(self):
         super().__init__()
@@ -741,21 +840,48 @@ class ReportsPage(QWidget):
         self.tabs.setExpanding(False)
         for name in self.TABS:
             self.tabs.addTab(name)
+        self._history = []
+        self.repo_box = QComboBox()
+        self.repo_box.addItem(ALL_REPOS)
+        self.repo_box.setToolTip("Show the reports for all repos or for one.")
+        self.repo_box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.repo_box.setMinimumContentsLength(24)
+        self.repo_box.currentIndexChanged.connect(self._update)
+        tab_row = QHBoxLayout()
+        tab_row.addWidget(self.tabs)
+        tab_row.addStretch()
+        tab_row.addWidget(self.repo_box)
         self.pages = QStackedWidget()
         self.pages.addWidget(self._build_overview())
         self.pages.addWidget(self._build_providers())
         self.pages.addWidget(self._build_quality())
         self.pages.addWidget(self._build_agents())
-        self.tabs.currentChanged.connect(self.pages.setCurrentIndex)
+        self.tabs.currentChanged.connect(self._tab_changed)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 24)
         layout.setSpacing(10)
         layout.addWidget(title)
-        layout.addWidget(self.tabs, 0, Qt.AlignLeft)
+        layout.addLayout(tab_row)
         layout.addWidget(self.pages, 1)
         self._update()
         self._arrange_cards()
+
+    def _tab_changed(self, index):
+        self.pages.setCurrentIndex(index)
+        self.repo_box.setVisible(self.TABS[index] != "Agents")  # agent logs belong to one run, not to a repo
+
+    def set_history(self, history):
+        """Use these scans (the app's history, newest first) and redraw every tab."""
+        self._history = list(history)
+        current = self.repo_box.currentText()
+        self.repo_box.blockSignals(True)
+        self.repo_box.clear()
+        self.repo_box.addItem(ALL_REPOS)
+        self.repo_box.addItems(list(latest_scan_indexes(self._history)))
+        self.repo_box.setCurrentIndex(max(self.repo_box.findText(current), 0))
+        self.repo_box.blockSignals(False)
+        self._update()
 
     @staticmethod
     def _card(title, subtitle):
@@ -773,76 +899,77 @@ class ReportsPage(QWidget):
         box.addWidget(note)
         return card, box
 
-    def _build_overview(self):
-        page = QWidget()
-        self.repo_box = QComboBox()
-        self.repo_box.addItem(ALL_REPOS)
-        self.repo_box.addItems(list(BURNDOWN_BY_REPO))
-        self.repo_box.setToolTip("Show the reports for all repos or for one.")
-        self.repo_box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.repo_box.setMinimumContentsLength(24)
-        self.repo_box.currentIndexChanged.connect(self._update)
-        filters = QHBoxLayout()
-        filters.addWidget(self.repo_box)
-        filters.addStretch()
+    def _kpi_card(self, name, tooltip=""):
+        card = QFrame()
+        card.setObjectName("card")
+        box = QVBoxLayout(card)
+        value = QLabel("0")
+        value.setObjectName("cardValue")
+        caption = QLabel(name)
+        caption.setWordWrap(True)
+        box.addWidget(value)
+        box.addWidget(caption)
+        if tooltip:
+            card.setToolTip(tooltip)
+        return card, value
 
+    def _build_overview(self):
         self.strip = QGridLayout()
         self.strip.setSpacing(12)
         self._kpi_cards = []
         self._kpi_columns = 0
         self.card_values = {}
-        for name in ("Open", "Closed", "Total", "Cost per confirmed finding"):
-            card = QFrame()
-            card.setObjectName("card")
-            box = QVBoxLayout(card)
-            value = QLabel("n/a" if name.startswith("Cost") else "0")
-            value.setObjectName("cardValue")
-            box.addWidget(value)
-            caption = QLabel(name)
-            caption.setWordWrap(True)
-            box.addWidget(caption)
-            if name.startswith("Cost"):
-                card.setToolTip("Needs real scan runs with token usage, so it is not available on sample data.")
+        for name, tip in (
+                ("Open", "Findings nobody has acted on yet."),
+                ("In progress", "A fix is proposed, a pull request is open, or the fix was accepted."),
+                ("Disputed", "Findings a reviewer disputed, with a reason."),
+                ("Done", "Fixes that were verified or merged."),
+                (self.TOKENS_CARD, "Tokens used by scans that measured them, divided by the findings those scans "
+                                   "reported. Cost needs prices, so tokens are shown instead.")):
+            card, value = self._kpi_card(name, tip)
             self.card_values[name] = value
             self._kpi_cards.append(card)
 
-        burn_card, burn_box = self._card("Burndown", "Open findings over time (dashed: ideal burndown)")
-        self.chart = BurndownChart()
-        burn_box.addWidget(self.chart, 1)
-        sev_card, sev_box = self._card("Findings by severity", "Current open findings")
-        self.severity_values = {}
-        self.severity_bars = {}
-        for tier in SEVERITY_ORDER:
-            name = QLabel(tier)
-            name.setFixedWidth(130)
-            bar = QFrame()
-            bar.setFixedHeight(18)
-            bar.setStyleSheet(f"background: {SEVERITY_COLORS[tier][1]}; border-radius: 4px;")
-            value = QLabel("0")
-            row = QHBoxLayout()
-            row.addWidget(name)
-            row.addWidget(bar)
-            row.addStretch()
-            row.addWidget(value)
-            sev_box.addLayout(row)
-            self.severity_bars[tier] = bar
-            self.severity_values[tier] = value
+        self.severity_chart = BarChart("No findings yet")
+        sev_card, sev_box = self._card("Findings by severity", "The latest scan of each repo, split by status")
+        sev_box.addWidget(status_legend())
+        sev_box.addWidget(self.severity_chart)
         sev_box.addStretch()
-        grid = QHBoxLayout()
-        grid.setSpacing(12)
-        grid.addWidget(burn_card, 3)
-        grid.addWidget(sev_card, 2)
-        note = QLabel("Sample data, not real scan results.")
-        note.setObjectName("muted")
+        self.weakness_chart = BarChart("No findings yet")
+        weak_card, weak_box = self._card("Weakness types", "The most common first")
+        weak_box.addWidget(status_legend())
+        weak_box.addWidget(self.weakness_chart)
+        weak_box.addStretch()
+        self.chart = BurndownChart(ideal=False)  # open findings after each scan
+        time_card, time_box = self._card("Open findings over time", "After each scan you ran, in the order you ran them")
+        time_box.addWidget(self.chart, 1)
+        self.repo_chart = BarChart("No scans yet")
+        repo_card, repo_box = self._card("Findings by repository", "The latest scan of each repo, split by status")
+        repo_box.addWidget(status_legend())
+        repo_box.addWidget(self.repo_chart)
+        repo_box.addStretch()
+        self.source_note = QLabel()
+        self.source_note.setObjectName("muted")
+        self.source_note.setWordWrap(True)
 
-        layout = QVBoxLayout(page)
+        content = QWidget()
+        layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(12)
-        layout.addLayout(filters)
         layout.addLayout(self.strip)
-        layout.addLayout(grid, 1)
-        layout.addWidget(note)
-        return page
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        top.addWidget(sev_card, 1)
+        top.addWidget(weak_card, 1)
+        bottom = QHBoxLayout()
+        bottom.setSpacing(12)
+        bottom.addWidget(time_card, 1)
+        bottom.addWidget(repo_card, 1)
+        layout.addLayout(top)
+        layout.addLayout(bottom)
+        layout.addWidget(self.source_note)
+        layout.addStretch()
+        return scrolled(content)
 
     AGENT_COLUMNS = ("Agent", "Phase", "Started", "Duration", "Output tokens", "Work tokens", "Tools", "Errors",
                      "Model", "Flags")
@@ -1006,8 +1133,8 @@ class ReportsPage(QWidget):
         self.agent_detail.updateGeometry()
 
     def _arrange_cards(self):
-        """Four cards in a row when there is room, two rows of two when the window is narrow or zoomed."""
-        columns = 4 if self.width() >= 1000 else 2
+        """All five cards in a row when there is room, fewer per row when the window is narrow or zoomed."""
+        columns = 5 if self.width() >= 1100 else 3 if self.width() >= 700 else 2
         if columns == self._kpi_columns:
             return
         self._kpi_columns = columns
@@ -1047,36 +1174,222 @@ class ReportsPage(QWidget):
         layout.addStretch()
         return page, button
 
+    @staticmethod
+    def _fit_table(table):
+        """Make a table as tall as its rows, so the page scrolls and the table does not."""
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        table.resizeRowsToContents()
+        table.setFixedHeight(table.horizontalHeader().height() + sum(table.rowHeight(r) for r in range(
+            table.rowCount())) + 6)
+
     def _build_providers(self):
-        page, button = self._empty_state(
-            "No provider runs yet",
-            "Run the same repository with two providers to compare tokens, cost and time side by side.",
-            "Start a comparison")
-        button.clicked.connect(self.new_scan_requested)
-        self.providers_button = button
-        return page
+        self.models_table = make_table(["Model", "Scans", "Findings", "Per scan", "Tokens", "Tokens per finding",
+                                        "Avg duration"])
+        self.models_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        for column, width in ((1, 90), (2, 110), (3, 110), (4, 110), (5, 190), (6, 150)):
+            self.models_table.setColumnWidth(column, width)
+        models_card, models_box = self._card(
+            "Models", "How each model's scans compare. Tokens and time show n/a unless a scan measured them, "
+                      "and cost needs prices, so none is shown.")
+        models_box.addWidget(self.models_table)
+
+        self.compare_repo = QComboBox()
+        self.compare_a = QComboBox()
+        self.compare_b = QComboBox()
+        for box in (self.compare_repo, self.compare_a, self.compare_b):
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(14)
+        self.compare_repo.currentIndexChanged.connect(self._fill_compare_models)
+        self.compare_a.currentIndexChanged.connect(self._show_comparison)
+        self.compare_b.currentIndexChanged.connect(self._show_comparison)
+        pickers = QHBoxLayout()
+        pickers.setSpacing(10)
+        pickers.addWidget(self.compare_repo, 2)
+        pickers.addWidget(self.compare_a, 1)
+        pickers.addWidget(QLabel("vs"))
+        pickers.addWidget(self.compare_b, 1)
+        self.compare_summary = QLabel()
+        self.compare_summary.setWordWrap(True)
+        self.compare_table = make_table(["Finding", "Location", "Found by"])
+        self.compare_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.compare_table.setColumnWidth(1, 300)
+        self.compare_table.setColumnWidth(2, 160)
+        self.compare_empty = QLabel("No repository has been scanned by two models yet. Run the same repository with "
+                                    "two models, then compare what each one found.")
+        self.compare_empty.setObjectName("muted")
+        self.compare_empty.setWordWrap(True)
+        self.providers_button = QPushButton("Start a comparison")
+        self.providers_button.setObjectName("primary")
+        self.providers_button.clicked.connect(self.new_scan_requested)
+        self.compare_controls = QWidget()
+        controls = QVBoxLayout(self.compare_controls)
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.addLayout(pickers)
+        controls.addWidget(self.compare_summary)
+        controls.addWidget(self.compare_table)
+        compare_card, compare_box = self._card(
+            "Compare two models on one repository",
+            "Findings match on weakness and location, because two models can number the same finding differently.")
+        compare_box.addWidget(self.compare_controls)
+        compare_box.addWidget(self.compare_empty)
+        compare_box.addWidget(self.providers_button, 0, Qt.AlignLeft)
+
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(12)
+        layout.addWidget(models_card)
+        layout.addWidget(compare_card)
+        layout.addStretch()
+        return scrolled(content)
 
     def _build_quality(self):
-        page, _button = self._empty_state(
-            "No benchmark results yet",
-            "Scanner quality will show precision, recall and misses once a benchmark has been run.")
-        return page
+        self.quality_values = {}
+        cards = QHBoxLayout()
+        cards.setSpacing(12)
+        for name, tip in (
+                ("Reviewed", "Findings someone has acted on: a fix in progress, a dispute, or a finished fix."),
+                ("Disputed", "Findings a reviewer disputed."),
+                ("Dispute rate", "Disputed findings as a share of reviewed findings."),
+                ("Fixes verified", "Verified fixes as a share of findings that have a fix.")):
+            card, value = self._kpi_card(name, tip)
+            self.quality_values[name] = value
+            cards.addWidget(card)
+        self.reasons_chart = BarChart("No findings have been disputed yet")
+        reasons_card, reasons_box = self._card("Disputes by reason", "Why reviewers disputed findings")
+        reasons_box.addWidget(self.reasons_chart)
+        self.model_dispute_chart = BarChart("No scans yet")
+        model_card, model_box = self._card("Disputes by model",
+                                           "Disputed findings out of the findings in each model's latest scans")
+        model_box.addWidget(self.model_dispute_chart)
+        note_card, note_box = self._card(
+            "What this measures",
+            "These numbers come from the decisions made in the app. They are not a benchmark. Precision and recall "
+            "need a set of known vulnerabilities to compare a scan against, and there isn't one yet.")
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(12)
+        layout.addLayout(cards)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        row.addWidget(reasons_card, 1)
+        row.addWidget(model_card, 1)
+        layout.addLayout(row)
+        layout.addWidget(note_card)
+        layout.addStretch()
+        return scrolled(content)
 
+    # ---- filling the tabs from the scan history
     def _update(self, *_args):
-        repo = self.repo_box.currentText()
-        series = burndown_series(repo)
-        self.chart.set_points(series)
-        open_now, closed, total = burndown_totals(series)
-        for name, value in (("Open", open_now), ("Closed", closed), ("Total", total)):
-            self.card_values[name].setText(str(value))
-        counts = open_by_severity(sample_repo_findings(repo))
-        peak = max(counts.values(), default=0)
-        for tier in SEVERITY_ORDER:
-            n = counts.get(tier, 0)
-            self.severity_values[tier].setText(str(n))
-            self.severity_bars[tier].setVisible(n > 0)
-            if n:
-                self.severity_bars[tier].setFixedWidth(max(8, int(self.BAR_WIDTH * n / peak)))
+        repo = self.repo_box.currentText() or ALL_REPOS
+        entries = stats.scoped_entries(self._history, repo)
+        self._update_overview(repo, entries)
+        self._update_providers(repo)
+        self._update_quality(entries)
+
+    @staticmethod
+    def _segments(counts):
+        return [(counts[group], STATUS_COLORS[group]) for group in STATUS_GROUPS]
+
+    @staticmethod
+    def _split_text(counts):
+        return ", ".join(f"{n} {group.lower()}" for group, n in counts.items() if n) or "none"
+
+    def _update_overview(self, repo, entries):
+        for group, number in stats.status_counts(entries).items():
+            self.card_values[group].setText(str(number))
+        per = stats.tokens_per_finding(stats.scoped_scans(self._history, repo))
+        self.card_values[self.TOKENS_CARD].setText(stats.format_count(per[2]) if per else "n/a")
+        self.severity_chart.set_rows([(tier, self._segments(counts), f"{tier}: {self._split_text(counts)}")
+                                      for tier, counts in stats.severity_by_status(entries)])
+        self.weakness_chart.set_rows([
+            (f"{cwe} {name}".strip(), self._segments(counts), f"{cwe}: {self._split_text(counts)}")
+            for cwe, name, counts in stats.weakness_counts(entries)])
+        self.repo_chart.set_rows([(name, self._segments(counts), f"{name}: {self._split_text(counts)}")
+                                  for name, counts in stats.repo_counts(entries)])
+        self.chart.set_points(stats.open_over_time(self._history, repo))
+        sample, imported = stats.source_counts(self._history)
+        self.source_note.setText(
+            f"Counts use the latest scan of each repo. Your history has {sample} sample "
+            f"{'scan' if sample == 1 else 'scans'} and {imported} imported {'scan' if imported == 1 else 'scans'}. "
+            "Sample scans are invented data.")
+
+    def _update_providers(self, repo):
+        rows = stats.model_summary(self._history, repo)
+        table = self.models_table
+        table.setRowCount(len(rows))
+        for row, info in enumerate(rows):
+            cells = [info["model"], str(info["scans"]), str(info["findings"]), f"{info['per_scan']:.1f}",
+                     stats.format_count(info["tokens"]) if info["tokens"] else "n/a",
+                     stats.format_count(info["tokens_per_finding"]) if info["tokens_per_finding"] else "n/a",
+                     format_duration(info["avg_seconds"]) if info["avg_seconds"] else "n/a"]
+            for col, text in enumerate(cells):
+                table.setItem(row, col, QTableWidgetItem(text))
+        self._fit_table(table)
+        repos = stats.comparable_repos(self._history)
+        current = self.compare_repo.currentText()
+        self.compare_repo.blockSignals(True)
+        self.compare_repo.clear()
+        self.compare_repo.addItems(repos)
+        self.compare_repo.setCurrentIndex(max(self.compare_repo.findText(current), 0) if repos else -1)
+        self.compare_repo.blockSignals(False)
+        self.compare_controls.setVisible(bool(repos))
+        self.compare_empty.setVisible(not repos)
+        self.providers_button.setVisible(not repos)
+        self._fill_compare_models()
+
+    def _fill_compare_models(self, *_args):
+        models = stats.models_for_repo(self._history, self.compare_repo.currentText())
+        for box, pick in ((self.compare_a, 0), (self.compare_b, 1)):
+            current = box.currentText()
+            box.blockSignals(True)
+            box.clear()
+            box.addItems(models)
+            index = box.findText(current)
+            box.setCurrentIndex(index if index >= 0 else min(pick, len(models) - 1))
+            box.blockSignals(False)
+        self._show_comparison()
+
+    def _show_comparison(self, *_args):
+        repo, a, b = self.compare_repo.currentText(), self.compare_a.currentText(), self.compare_b.currentText()
+        table = self.compare_table
+        table.setRowCount(0)
+        if not repo or a == b:
+            self.compare_summary.setText("Pick two different models." if repo else "")
+            self._fit_table(table)
+            return
+        result = stats.compare_models(self._history, repo, a, b)
+        if result is None:
+            self.compare_summary.setText("")
+            return
+        self.compare_summary.setText(
+            f"Found by both: {len(result['both'])}.  Only {a}: {len(result['only_a'])}.  "
+            f"Only {b}: {len(result['only_b'])}.")
+        rows = ([(f, "Both") for f in result["both"]] + [(f, f"{a} only") for f in result["only_a"]]
+                + [(f, f"{b} only") for f in result["only_b"]])
+        table.setRowCount(len(rows))
+        for row, (finding, found_by) in enumerate(rows):
+            for col, text in enumerate([finding.title, finding.location, found_by]):
+                table.setItem(row, col, QTableWidgetItem(text))
+        self._fit_table(table)
+
+    def _update_quality(self, entries):
+        summary = stats.review_summary(entries)
+        values = {
+            "Reviewed": f"{summary['reviewed']} of {summary['total']}",
+            "Disputed": str(summary["disputed"]),
+            "Dispute rate": f"{summary['dispute_rate']:.0%}" if summary["dispute_rate"] is not None else "n/a",
+            "Fixes verified": (f"{summary['verified']} of {summary['fixes']}" if summary["fixes"] else "n/a"),
+        }
+        for name, text in values.items():
+            self.quality_values[name].setText(text)
+        self.reasons_chart.set_rows([(reason, [(n, STATUS_COLORS["Disputed"])]) for reason, n in
+                                     stats.dispute_reasons(entries)])
+        self.model_dispute_chart.set_rows([
+            (model, [(disputed, STATUS_COLORS["Disputed"]), (found - disputed, "#3B5B85")],
+             f"{model}: {disputed} disputed out of {found} findings", f"{disputed} of {found}")
+            for model, disputed, found in stats.dispute_rate_by_model(entries)])
 
 
 ALL_MODELS = "All models"
@@ -2247,6 +2560,7 @@ class ScanPage(QWidget):
         self._sort_order = Qt.AscendingOrder
         self._scan_repo = ""
         self.state_loader = None  # fn(repo, findings): marks findings disputed in earlier sessions
+        self.history_source = None  # fn(repo) -> [(label, open findings)]: the scan history behind the small chart
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._next_line)
         self.phrase_timer = QTimer(self)
@@ -2302,7 +2616,7 @@ class ScanPage(QWidget):
 
         # Right column: severity counts and the repo burndown
         self.tracker = SeverityTracker()
-        self.repo_chart = BurndownChart(compact=True)
+        self.repo_chart = BurndownChart(compact=True, ideal=False)
         chart_card = ClickableCard()
         chart_card.setToolTip("Click for a bigger chart")
         chart_card.clicked.connect(self._open_repo_chart)
@@ -2312,7 +2626,7 @@ class ScanPage(QWidget):
         chart_box.setSpacing(2)
         chart_heading = QLabel("This repo")
         chart_heading.setObjectName("severityHeading")
-        chart_note = QLabel("Open findings (sample)")
+        chart_note = QLabel("Open findings after each scan")
         chart_note.setObjectName("severityDetail")
         chart_note.setWordWrap(True)
         self.chart_note = chart_note
@@ -2393,11 +2707,9 @@ class ScanPage(QWidget):
         self.agents_link.setVisible(bool(record.logs))
         self.demo.setChecked(record.mode == "Demo")
         self._fill_table(record.findings)
-        imported = record.mode == "Imported"
-        self._set_repo_chart(None if imported else record.repo)  # no history exists for an imported scan
-        self.chart_note.setText("No burndown for an imported scan" if imported else "Open findings (sample)")
+        self._set_repo_chart(record.repo)
         self.output.setPlainText("\n".join(record.output))
-        if imported:
+        if record.mode == "Imported":
             warnings = sum(line.startswith("Warning:") for line in record.output)
             self.banner.show_findings(record.findings, "imported results",
                                       f"{warnings} warning{'s' * (warnings != 1)} (see scan log)" if warnings else "")
@@ -2419,12 +2731,14 @@ class ScanPage(QWidget):
 
     # The small per-repo burndown opens the big one on the Reports page
     def _set_repo_chart(self, repo):
+        """Open findings after each scan of this repo, from the app's scan history."""
         self._chart_repo = repo
-        self.repo_chart.set_points(burndown_series(repo) if repo else [])
+        points = self.history_source(repo) if repo and self.history_source else []
+        self.repo_chart.set_points(points)
 
     def _open_repo_chart(self):
         if self._chart_repo:
-            self.repo_chart_requested.emit(burndown_repo_key(self._chart_repo))
+            self.repo_chart_requested.emit(self._chart_repo)
 
     # Finding details: open under the clicked row, close on a second click or a click on another finding
     def _finding_at(self, table_row):
@@ -2648,7 +2962,6 @@ class ScanPage(QWidget):
         if self.state_loader is not None:
             self.state_loader(repo, findings)
         self._fill_table(findings)
-        self._set_repo_chart(repo)
         self.scan_btn.setEnabled(True)
         now = datetime.now()
         record = ScanRecord(
@@ -2662,7 +2975,8 @@ class ScanPage(QWidget):
             duration="n/a",
         )
         self.breadcrumb.set_current(record.repo)
-        self.finished.emit(record)
+        self.finished.emit(record)  # the scan joins the history first, so the chart below includes it
+        self._set_repo_chart(repo)
         self._show_result(findings)
 
     def _fill_table(self, findings):
@@ -2840,9 +3154,11 @@ class MainWindow(QMainWindow):
         self.scan_page.finished.connect(self.add_record)
         self.scan_page.state_loader = lambda repo, findings: apply_disputes(self.app_settings, repo, findings)
         self.scan_page.finding_changed.connect(self._on_finding_changed)
+        self.scan_page.history_source = lambda repo: stats.open_over_time(self.history, repo)
         self.scan_page.repo_chart_requested.connect(self.show_repo_burndown)
         self.history_page.refresh(self.history)
         self.reports_page.set_agent_runs(self.agent_runs)
+        self.reports_page.set_history(self.history)
         self._apply_zoom(self.DEFAULT_ZOOM)
 
     def show_home(self):
@@ -2858,6 +3174,8 @@ class MainWindow(QMainWindow):
     def _on_page_changed(self, index):
         if index == self.FINDINGS:  # decisions made in a scan show up on the board
             self.findings_page.refresh(self.history)
+        elif index == self.REPORTS:  # and in the numbers
+            self.reports_page.set_history(self.history)
 
     def _set_scan_origin(self, tab):
         self._scan_origin = tab
@@ -2872,6 +3190,7 @@ class MainWindow(QMainWindow):
 
     def show_repo_burndown(self, repo):
         """Open the Reports page on one repo's burndown (the big version of the scan page's chart)."""
+        self.reports_page.set_history(self.history)  # so a repo scanned a moment ago can be picked
         self.reports_page.tabs.setCurrentIndex(0)
         self.reports_page.repo_box.setCurrentText(repo)
         self.show_reports()
@@ -2986,6 +3305,7 @@ class MainWindow(QMainWindow):
         self._link_logs()
         self.history_page.refresh(self.history)
         self.findings_page.refresh(self.history)
+        self.reports_page.set_history(self.history)
         self.reports_page.set_agent_runs(self.agent_runs)
         self.open_record(0)
         return record
@@ -3042,10 +3362,12 @@ class MainWindow(QMainWindow):
             del self.history[index]
             self.history_page.refresh(self.history)
             self.findings_page.refresh(self.history)
+            self.reports_page.set_history(self.history)
 
     def add_record(self, record):
         self.history.insert(0, record)
         self.history_page.refresh(self.history)
+        self.reports_page.set_history(self.history)  # a new scan, possibly of a new repo, changes every number
 
     def _clamp_zoom(self, zoom):
         bounded_zoom = max(self.MIN_ZOOM, min(self.MAX_ZOOM, zoom))

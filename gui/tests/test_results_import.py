@@ -269,7 +269,8 @@ def test_importing_a_folder_adds_and_opens_the_scan(qapp, report):
     page = window.scan_page
     assert page.table.rowCount() == 2 and page.breadcrumb.current.text() == "example-org/demo-app"
     assert not page.banner.isHidden() and "imported results" in page.banner.label.text()
-    assert page.chart_note.text() == "No burndown for an imported scan" and page.repo_chart.points == []
+    assert page.chart_note.text() == "Open findings after each scan"
+    assert page.repo_chart.points == [("Nov 2", 2)]  # the imported scan is the repo's first point, with 2 open
     assert window.history_page.table.item(0, 2).text() == "Imported"
     window.findings_page.refresh(window.history)
     assert window.findings_page.repo_filter.findText("example-org/demo-app") >= 0
