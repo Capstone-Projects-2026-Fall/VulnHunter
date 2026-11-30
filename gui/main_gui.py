@@ -43,7 +43,8 @@ from gui.data.mock_data import (
     repo_name, sample_issue, sample_snippet, severity_summary, split_location, status_group,
     STATUS_GROUPS, finding_sort_key, severity_rank,
 )
-from llm_connector.conn_all_llm import LLMConnector
+from gui.scan_worker import ScanWorker
+from gui.data import live_scan
 from gui.api_conn_page import ApiConnectorPage
 
 STYLE = """
@@ -2591,12 +2592,161 @@ class FindingPanel(QFrame):
             QDesktopServices.openUrl(QUrl(url))
 
 
+class StepBar(QWidget):
+    """The four scan steps as a row of segments: finished ones dim green, the current one bright."""
+
+    def __init__(self):
+        super().__init__()
+        self.step = -1
+        self.setFixedHeight(28)
+
+    def set_step(self, step):
+        self.step = step
+        self.update()
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        count, gap = len(SCAN_PHASES), 6
+        width = (self.width() - gap * (count - 1)) / count
+        metrics = p.fontMetrics()
+        for i, name in enumerate(SCAN_PHASES):
+            rect = QRectF(i * (width + gap), 0, width, self.height())
+            if i < self.step:
+                fill, ink = "#164A38", "#86EFAC"
+            elif i == self.step:
+                fill, ink = "#4ADE80", "#08181A"
+            else:
+                fill, ink = "#15263F", "#8CA3C0"
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(fill))
+            p.drawRoundedRect(rect, 8, 8)
+            p.setPen(QColor(ink))
+            p.drawText(rect, Qt.AlignCenter, metrics.elidedText(name, Qt.ElideRight, int(width) - 12))
+
+
+class LiveScanBar(QFrame):
+    """What shows above the findings while a live scan runs: the sonar, a phrase, the step, time and tokens."""
+    cancel_requested = pyqtSignal()
+    log_requested = pyqtSignal()
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("liveBar")
+        self.setStyleSheet("QFrame#liveBar { background: #0F1C31; border: 1px solid #1B2F4B; border-radius: 12px; }")
+        self.spinner = RadarSpinner(size=72)
+        self.phrase_label = QLabel()
+        self.phrase_label.setObjectName("phrase")
+        self.phrase_label.setWordWrap(True)
+        self.steps = StepBar()
+        self.stats = QLabel()
+        self.stats.setObjectName("muted")
+        self.stats.setWordWrap(True)
+        self.log_btn = QPushButton("Show log")
+        self.log_btn.setObjectName("link")
+        self.log_btn.setCursor(Qt.PointingHandCursor)
+        self.log_btn.clicked.connect(self.log_requested)
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.clicked.connect(self.cancel_requested)
+
+        text = QVBoxLayout()
+        text.setSpacing(8)
+        text.addWidget(self.phrase_label)
+        text.addWidget(self.steps)
+        text.addWidget(self.stats)
+        buttons = QVBoxLayout()
+        buttons.addWidget(self.cancel_btn)
+        buttons.addWidget(self.log_btn)
+        buttons.addStretch()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(16, 12, 16, 12)
+        row.setSpacing(16)
+        row.addWidget(self.spinner, 0, Qt.AlignTop)
+        row.addLayout(text, 1)
+        row.addLayout(buttons)
+        self._clock = QTimer(self)
+        self._clock.timeout.connect(self._tick)
+        self._seconds = 0
+        self._step = 0
+        self._tokens = 0
+        self.hide()
+
+    @staticmethod
+    def clock(seconds):
+        hours, rest = divmod(int(seconds), 3600)
+        return f"{hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60}:{rest % 60:02d}"
+
+    def start(self):
+        self._seconds, self._step, self._tokens = 0, 0, 0
+        self.steps.set_step(0)
+        self.cancel_btn.setEnabled(True)
+        self._refresh()
+        self._clock.start(1000)
+        self.show()
+
+    def stop(self):
+        self._clock.stop()
+        self.hide()
+
+    def is_running(self):
+        return self._clock.isActive()
+
+    def set_progress(self, step, tokens):
+        self._step, self._tokens = max(0, min(step, len(SCAN_PHASES) - 1)), tokens
+        self.steps.set_step(self._step)
+        self._refresh()
+
+    def set_phrase(self, text):
+        self.phrase_label.setText(text)
+
+    def set_cancelling(self):
+        self.cancel_btn.setEnabled(False)
+        self.phrase_label.setText("Stopping the scan...")
+
+    def _tick(self):
+        self._seconds += 1
+        self._refresh()
+
+    def _refresh(self):
+        self.stats.setText(f"Step {self._step + 1} of {len(SCAN_PHASES)}: {SCAN_PHASES[self._step]}"
+                           f"   |   Time {self.clock(self._seconds)}   |   Tokens used {format_tokens(self._tokens)}")
+
+
+class ErrorBanner(QFrame):
+    """A red message that stays until dismissed: why a live scan could not start or finish."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("errorBanner")
+        self.setStyleSheet(
+            "QFrame#errorBanner { background: #2A1010; border: 1px solid #6B2A2A; border-radius: 12px; }"
+            "QLabel { color: #F87171; background: transparent; font-size: 16px; font-weight: 600; }"
+            "QPushButton { color: #F87171; }")
+        self.label = QLabel()
+        self.label.setWordWrap(True)
+        self.close_btn = QPushButton("✕")
+        self.close_btn.setObjectName("iconButton")
+        self.close_btn.setToolTip("Dismiss")
+        self.close_btn.clicked.connect(self.hide)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(16, 8, 8, 8)
+        row.addWidget(self.label, 1)
+        row.addWidget(self.close_btn, 0, Qt.AlignTop)
+        self.hide()
+
+    def show_message(self, text):
+        self.label.setText(text)
+        self.show()
+
+
 class ScanPage(QWidget):
     finished = pyqtSignal(object)  # emits a ScanRecord
     repo_chart_requested = pyqtSignal(str)  # the small burndown was clicked: show the big one for this repo
     back_requested = pyqtSignal()
     finding_changed = pyqtSignal(str, object)  # repo, finding: a decision or status changed
     agents_requested = pyqtSignal(str)  # run id: show this scan's agent activity
+    api_key_needed = pyqtSignal()  # a live scan needs a key: open the API settings
+    live_state_changed = pyqtSignal(bool)  # a live scan started (True) or ended (False)
     SIDE_WIDTH = 300
     SORT_FIELDS = ("id", "severity", "title", "location", "status")
 
@@ -2616,6 +2766,10 @@ class ScanPage(QWidget):
         self._scan_repo = ""
         self.state_loader = None  # fn(repo, findings): marks findings disputed in earlier sessions
         self.history_source = None  # fn(repo) -> [(label, open findings)]: the scan history behind the small chart
+        self.credentials_source = None  # fn(provider) -> {'api_key', 'base_url', ...}: the saved API settings
+        self.confirm_live = self._ask_confirm_live  # fn(model, repo) -> bool: asked before any tokens are spent
+        self.live_options = {}  # claude (command), skills_dir, timeout: only tests and unusual setups set these
+        self._worker = None  # the running live scan, if any
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._next_line)
         self.phrase_timer = QTimer(self)
@@ -2629,6 +2783,10 @@ class ScanPage(QWidget):
         self.breadcrumb = Breadcrumb("Findings", "New scan")
         self.breadcrumb.back_clicked.connect(self.back_requested)
         self.banner = ResultBanner()
+        self.error_banner = ErrorBanner()
+        self.live_bar = LiveScanBar()
+        self.live_bar.cancel_requested.connect(self.cancel_live)
+        self.live_bar.log_requested.connect(self._toggle_log)
 
         # Top row: repository, model, demo, scan
         self.repo = QLineEdit()
@@ -2638,12 +2796,14 @@ class ScanPage(QWidget):
         for i in range(len(MODEL_IDS), self.model_box.count()):
             self.model_box.model().item(i).setEnabled(False)
         self.model_box.setToolTip("Model used for the scan. Greyed-out models are not available yet.")
-        self.repo.setToolTip("Repository to scan. Not used in demo mode.")
+        self.repo.setToolTip("Repository to scan: a GitHub address (owner/name or a URL) or a folder on this computer. "
+                             "Not used in demo mode.")
         self.demo = QCheckBox("Demo")
-        self.demo.setToolTip("Replay sample data. No API key, network or Claude access needed.")
+        self.demo.setToolTip("Replay sample data. No API key, network or Claude access needed. "
+                             "Untick it to run a real scan with your API key.")
         self.demo.setChecked(True)
         self.scan_btn = QPushButton("Scan")
-        self.scan_btn.setToolTip("Hunt: look for exploitable vulnerabilities (demo replay only).")
+        self.scan_btn.setToolTip("Hunt: look for exploitable vulnerabilities.")
         self.scan_btn.setObjectName("primary")
         self.scan_btn.clicked.connect(self.start_scan)
 
@@ -2726,7 +2886,9 @@ class ScanPage(QWidget):
         layout.setSpacing(12)
         layout.addWidget(self.breadcrumb)
         layout.addWidget(self.banner)
+        layout.addWidget(self.error_banner)
         layout.addLayout(top)
+        layout.addWidget(self.live_bar)
         layout.addLayout(body, 1)
         self.agents_link = QPushButton("Agent activity")
         self.agents_link.setObjectName("link")
@@ -2745,10 +2907,13 @@ class ScanPage(QWidget):
 
     # Page states
     def reset(self):
-        """Blank page for a new scan."""
+        """Blank page for a new scan. A running live scan is left alone."""
+        if self.live_running():
+            return
         self.timer.stop()
         self._close_progress()
         self.banner.hide()
+        self.error_banner.hide()
         self._set_inputs_editable(True)
         self.repo.clear()
         self.demo.setChecked(True)
@@ -2761,7 +2926,10 @@ class ScanPage(QWidget):
         self.breadcrumb.set_current("New scan")
 
     def show_record(self, record):
-        """Read-only view of a past scan."""
+        """Read-only view of a past scan. While a live scan runs, the page keeps showing that scan."""
+        if self.live_running():
+            return
+        self.error_banner.hide()
         self.timer.stop()
         self._close_progress()
         self.banner.hide()
@@ -2924,32 +3092,15 @@ class ScanPage(QWidget):
         self.demo.setEnabled(editable)
         self.scan_btn.setEnabled(editable)
 
-    # Scan with LLM Connector:
     def start_scan(self):
-        selected_model = self.model_box.currentText()
-        repo_target = self.repo.text().strip() or REPO_URL
-
-        # If Demo mode is unchecked, trigger the live LLMConnector route!
+        if self.live_running():
+            return
+        self.error_banner.hide()
         if not self.demo.isChecked():
-            self.output.clear()
-            self.output.appendPlainText(f"Connecting to {selected_model} for live scan on: {repo_target}...\n")
-            
-            try:
-                # 1. Initialize your unified connector with the dropdown selection
-                connector = LLMConnector(selected_model)
-                
-                # 2. Construct your prompt/query for the vulnerability scan
-                prompt = f"Perform a security vulnerability analysis on the codebase at: {repo_target}"
-                
-                # 3. Generate response and display it in the output text box
-                response = connector.generate_response(prompt)
-                self.output.appendPlainText(response)
-                
-            except Exception as e:
-                self.output.appendPlainText(f"Error connecting to model: {str(e)}")
+            self._start_live_scan()
             return
 
-        # Otherwise, run your existing simulated demo replay workflow
+        # Demo: replay sample data
         self.banner.hide()
         self._fill_table([])
         self._set_repo_chart(None)
@@ -2962,6 +3113,114 @@ class ScanPage(QWidget):
         self._open_progress()
         self.timer.start(self.REPLAY_INTERVAL_MS)
         self.phrase_timer.start(self.PHRASE_INTERVAL_MS)
+
+    # Live scan: the real VulnHunter, run through Claude Code on a background thread
+    def live_running(self):
+        return self._worker is not None
+
+    def _ask_confirm_live(self, model, repo):
+        answer = QMessageBox.question(
+            self, "Run a live scan",
+            f"Scan {repo} with {model}?\n\nThis uses your own API key and spends real tokens, and a full scan can take "
+            "a long time. The repository itself is only read, never changed.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        return answer == QMessageBox.Yes
+
+    def _start_live_scan(self):
+        label = self.model_box.currentText()
+        provider = live_scan.PROVIDER_FOR_MODEL.get(label)
+        credentials = dict(self.credentials_source(provider)) if (self.credentials_source and provider) else {}
+        credentials["provider"] = provider
+        options = self.live_options
+        try:
+            live_scan.check_ready(provider, credentials.get("api_key", ""), options.get("claude"), options.get("skills_dir"))
+            target = live_scan.resolve_target(self.repo.text())
+        except live_scan.LiveScanError as error:
+            self.error_banner.show_message(str(error))
+            if provider and not (credentials.get("api_key") or "").strip():
+                self.api_key_needed.emit()
+            return
+        if not self.confirm_live(label, target.label):
+            return
+        self.banner.hide()
+        self._fill_table([])
+        self._set_repo_chart(None)
+        self.output.clear()
+        self.agents_link.hide()
+        self._scan_repo = target.label
+        self.breadcrumb.set_current(target.label)
+        self._set_inputs_editable(False)
+        self._phase = 0
+        self.phrases = PhraseRotator()
+        self.live_bar.set_phrase(self.phrases.next(0))
+        self.live_bar.start()
+        self.phrase_timer.start(self.PHRASE_INTERVAL_MS)
+        worker = ScanWorker(self.repo.text().strip(), label, credentials, claude=options.get("claude"),
+                            skills_dir=options.get("skills_dir"),
+                            timeout=options.get("timeout", live_scan.DEFAULT_TIMEOUT), parent=self)
+        worker.line.connect(self._live_line)
+        worker.progress.connect(self._live_progress)
+        worker.done.connect(self._live_done)
+        worker.failed.connect(self._live_failed)
+        worker.cancelled.connect(self._live_cancelled)
+        self._worker = worker
+        self.live_state_changed.emit(True)
+        worker.start()
+
+    def _live_line(self, line):
+        self.output.appendPlainText(line)
+
+    def _live_progress(self, step, tokens):
+        if step != self._phase:
+            self._phase = step
+            self.live_bar.set_phrase(self.phrases.next(step))
+        self.live_bar.set_progress(step, tokens)
+
+    def cancel_live(self):
+        if self._worker is not None:
+            self._worker.cancel()
+            self.live_bar.set_cancelling()
+
+    def shutdown(self, wait_ms=8000):
+        """Stop a running live scan and wait for its thread (the window is closing)."""
+        worker = self._worker
+        if worker is not None:
+            worker.cancel()
+            worker.wait(wait_ms)
+
+    def _end_live(self):
+        worker, self._worker = self._worker, None
+        self.phrase_timer.stop()
+        self.live_bar.stop()
+        self._set_inputs_editable(True)
+        if worker is not None:
+            worker.wait(2000)
+            worker.deleteLater()
+        self.live_state_changed.emit(False)
+
+    def _live_done(self, record):
+        self._end_live()
+        findings = record.findings
+        if self.state_loader is not None:
+            self.state_loader(record.repo, findings)
+        self._scan_repo = record.repo
+        self._run_id = record.run_id
+        self.agents_link.setVisible(bool(record.logs))
+        self._fill_table(findings)
+        self.breadcrumb.set_current(record.repo)
+        self.finished.emit(record)
+        self._set_repo_chart(record.repo)
+        self.banner.show_findings(findings, "live scan")
+
+    def _live_failed(self, message):
+        self._end_live()
+        self.output.appendPlainText(message)
+        self.error_banner.show_message(message)
+
+    def _live_cancelled(self):
+        self._end_live()
+        self.output.appendPlainText("Scan cancelled.")
+        self.error_banner.show_message("The scan was cancelled. Nothing was added to your scans.")
 
     # Scanning popup
     REPLAY_INTERVAL_MS = 300
@@ -2994,6 +3253,8 @@ class ScanPage(QWidget):
     def _rotate_phrase(self):
         if self.progress is not None:
             self.progress.set_phrase(self.phrases.next(self._phase))
+        elif self.live_running():
+            self.live_bar.set_phrase(self.phrases.next(self._phase))
 
     def _cancel_scan(self):
         """The user cancelled the scanning popup (a demo replay just stops)."""
@@ -3227,6 +3488,8 @@ class MainWindow(QMainWindow):
         self.scan_page.finished.connect(self.add_record)
         self.scan_page.state_loader = lambda repo, findings: apply_disputes(self.app_settings, repo, findings)
         self.scan_page.finding_changed.connect(self._on_finding_changed)
+        self.scan_page.credentials_source = self.connector_page.get_settings
+        self.scan_page.api_key_needed.connect(self.show_api_settings)
         self.scan_page.history_source = lambda repo: stats.open_over_time(self.history, repo)
         self.scan_page.repo_chart_requested.connect(self.show_repo_burndown)
         self.history_page.refresh(self.history)
@@ -3437,6 +3700,10 @@ class MainWindow(QMainWindow):
             self.history_page.refresh(self.history)
             self.findings_page.refresh(self.history)
             self.reports_page.set_history(self.history)
+
+    def closeEvent(self, event):
+        self.scan_page.shutdown()  # a live scan must not outlive the window
+        super().closeEvent(event)
 
     def add_record(self, record):
         self.history.insert(0, record)
