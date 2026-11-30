@@ -1917,3 +1917,24 @@ def test_no_graph_draws_an_ideal_burndown_line(qapp):
     import inspect
     source = inspect.getsource(gui.BurndownChart)
     assert "Ideal" not in source and "ideal" not in source
+
+
+def test_sortable_columns_show_a_small_arrow_and_others_do_not(qapp):
+    from PyQt5.QtCore import Qt
+    window = MainWindow()
+    tables = [window.findings_page.table, window.scan_page.table, window.history_page.table]
+    for table in tables:
+        header = table.horizontalHeader()
+        assert isinstance(header, gui.SortHeader) and "sort" in header.toolTip().lower()
+        assert header.is_sortable(0) and header.active_order(0) is None
+    history = window.history_page
+    assert not history.table.horizontalHeader().is_sortable(history.TRASH_COLUMN)  # the delete column has no arrow
+    findings = window.findings_page
+    findings._toggle_sort(1)
+    assert findings.table.horizontalHeader().active_order(1) == Qt.AscendingOrder
+    findings._toggle_sort(1)
+    assert findings.table.horizontalHeader().active_order(1) == Qt.DescendingOrder
+    findings._clear_sort()
+    assert findings.table.horizontalHeader().active_order(1) is None
+    for table in tables:  # painting with and without an active column does not fail
+        table.horizontalHeader().grab()

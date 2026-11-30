@@ -146,6 +146,7 @@ QHeaderView::section {
     background: transparent; color: #8CA3C0; border: 0; border-bottom: 1px solid #1B2F4B;
     padding: 12px 14px; font-weight: 600; font-size: 16px;
 }
+QHeaderView::up-arrow, QHeaderView::down-arrow { image: none; width: 0; height: 0; }
 QTableCornerButton::section { background: transparent; border: 0; }
 QPlainTextEdit {
     background: #08111F; border: 1px solid #1B2F4B; border-radius: 12px; color: #D5E1F2;
@@ -228,8 +229,66 @@ def trash_icon():
     return QIcon(pixmap)
 
 
-def make_table(headers):
+class SortHeader(QHeaderView):
+    """A table header that always shows a small arrow on the columns that can be sorted.
+
+    A faint pair of arrows means "click to sort"; one brighter arrow shows the column and direction in use."""
+    ARROW_SPACE = 22
+
+    def __init__(self, parent=None, sortable=None):
+        super().__init__(Qt.Horizontal, parent)
+        self.sortable = sortable  # None means every column
+        self.setSortIndicatorShown(False)
+        self.setToolTip("Click a column title to sort. Right-click to clear.")
+
+    def is_sortable(self, section):
+        return self.sortable is None or section in self.sortable
+
+    def sectionSizeFromContents(self, logicalIndex):
+        size = super().sectionSizeFromContents(logicalIndex)
+        if self.is_sortable(logicalIndex):
+            size.setWidth(size.width() + self.ARROW_SPACE)
+        return size
+
+    def active_order(self, section):
+        """Qt.AscendingOrder, Qt.DescendingOrder, or None if this column is not the one in use."""
+        if self.isSortIndicatorShown() and self.sortIndicatorSection() == section:
+            return self.sortIndicatorOrder()
+        return None
+
+    def paintSection(self, painter, rect, logicalIndex):
+        painter.save()
+        super().paintSection(painter, rect, logicalIndex)
+        painter.restore()
+        if not self.is_sortable(logicalIndex):
+            return
+        order = self.active_order(logicalIndex)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+        cx, cy = rect.right() - 14, rect.center().y()
+        up = QPainterPath()
+        up.moveTo(cx - 3.5, cy - 1.5)
+        up.lineTo(cx + 3.5, cy - 1.5)
+        up.lineTo(cx, cy - 5.5)
+        down = QPainterPath()
+        down.moveTo(cx - 3.5, cy + 1.5)
+        down.lineTo(cx + 3.5, cy + 1.5)
+        down.lineTo(cx, cy + 5.5)
+        faint, bright = QColor("#4A6283"), QColor("#7CC4FF")
+        painter.setBrush(bright if order == Qt.AscendingOrder else faint)
+        if order != Qt.DescendingOrder:
+            painter.drawPath(up)
+        painter.setBrush(bright if order == Qt.DescendingOrder else faint)
+        if order != Qt.AscendingOrder:
+            painter.drawPath(down)
+        painter.restore()
+
+
+def make_table(headers, sortable=()):
+    """A table. `sortable` lists the columns that get a sort arrow in the header (none by default)."""
     table = QTableWidget(0, len(headers))
+    table.setHorizontalHeader(SortHeader(table, set(sortable)))
     table.setHorizontalHeaderLabels(headers)
     table.verticalHeader().setVisible(False)
     table.setWordWrap(True)
@@ -1423,7 +1482,7 @@ class HistoryPage(QWidget):
         self.summary = QLabel()
         self.summary.setObjectName("muted")
 
-        self.table = make_table(self.HEADERS)
+        self.table = make_table(self.HEADERS, sortable=range(self.TRASH_COLUMN))
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.table.setColumnWidth(1, 160)
         self.table.setColumnWidth(2, 120)
@@ -1684,7 +1743,7 @@ class FindingsPage(QWidget):
         chips.addStretch()
         self.chips["All"].setChecked(True)
 
-        self.table = make_table(list(self.COLUMNS))
+        self.table = make_table(list(self.COLUMNS), sortable=range(len(self.COLUMNS)))
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.setColumnWidth(0, 125)
         self.table.setColumnWidth(1, 105)
@@ -2596,7 +2655,7 @@ class ScanPage(QWidget):
         top.addWidget(self.scan_btn)
 
         # Findings table: click a row to open its details underneath, click again to close.
-        self.table = make_table(["ID", "Severity", "Finding", "Location", "Status"])
+        self.table = make_table(["ID", "Severity", "Finding", "Location", "Status"], sortable=range(5))
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.setColumnWidth(0, 115)
         self.table.setColumnWidth(1, 105)
