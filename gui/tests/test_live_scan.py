@@ -620,7 +620,8 @@ def test_fix_lifecycle(qapp, fake_claude, fake_gh, target, tmp_path, monkeypatch
     assert by_id["VULN-002"].details["pr_branch"] == BRANCH
     assert "In pull request #7 together with VULN-002" in page.panel.action_note.text()
     row = page.pr_banner.rows[PR]
-    assert "Pull request #7 fixes VULN-001, VULN-002" in row["label"].text() and "not checked out" in row["label"].text()
+    assert "Pull request #7 fixes VULN-001, VULN-002. Still to verify: VULN-001, VULN-002" in row["label"].text()
+    assert "not checked out" in row["label"].text()
 
     monkeypatch.setattr(gui.QMessageBox, "question", lambda *a, **k: gui.QMessageBox.Yes)
     row["checkout_btn"].click()
@@ -628,6 +629,13 @@ def test_fix_lifecycle(qapp, fake_claude, fake_gh, target, tmp_path, monkeypatch
     row = page.pr_banner.rows[PR]
     assert "checked out here" in row["label"].text() and not row["checkout_btn"].isVisibleTo(page.pr_banner)
 
+    by_id["VULN-001"].status = "Verified"  # verified earlier: still named, no longer to verify
+    page._refresh_pr_banner()
+    row = page.pr_banner.rows[PR]
+    assert "fixes VULN-001, VULN-002. Still to verify: VULN-002 " in row["label"].text()
+    by_id["VULN-001"].status = "PR open"
+    page._refresh_pr_banner()
+    row = page.pr_banner.rows[PR]
     row["verify_btn"].click()  # one verify run for the PR's findings
     assert pump(qapp, lambda: page._live is None)
     assert statuses(by_id, "VULN-001", "VULN-002", "VULN-003") == ["Verified", "Verified", untouched]
@@ -667,7 +675,7 @@ def test_link_pull_request(qapp, fake_claude, fake_gh, target, tmp_path, monkeyp
     page._link_pr()
     assert statuses(by_id, "VULN-001", "VULN-002") == ["PR open", "PR open"]
     assert by_id["VULN-003"].status != "PR open"
-    assert "Pull request #7 fixes VULN-001, VULN-002" in page.pr_banner.rows[PR]["label"].text()
+    assert "Pull request #7 fixes VULN-001, VULN-002. Still to verify" in page.pr_banner.rows[PR]["label"].text()
 
 
 def test_connected_settings_are_used_for_that_provider_only(qapp, tmp_path):

@@ -1666,7 +1666,7 @@ class PullRequestBanner(QFrame):
         self.hide()
 
     def set_prs(self, prs):
-        """prs: [{"url", "number", "branch", "ids", "checked_out"}]."""
+        """prs: [{"url", "number", "branch", "ids" (all it fixes), "open_ids" (still to verify), "checked_out"}]."""
         while self._box.count():
             item = self._box.takeAt(0)
             if item.widget() is not None:
@@ -1677,7 +1677,8 @@ class PullRequestBanner(QFrame):
             line = QHBoxLayout(row)
             line.setContentsMargins(0, 0, 0, 0)
             where = "checked out here" if pr["checked_out"] else f"branch {pr['branch'] or '?'}, not checked out"
-            label = QLabel(f"Pull request #{pr['number']} fixes {', '.join(pr['ids'])}  ({where})")
+            label = QLabel(f"Pull request #{pr['number']} fixes {', '.join(pr['ids'])}. "
+                           f"Still to verify: {', '.join(pr['open_ids'])}  ({where})")
             label.setWordWrap(True)
             open_btn = QPushButton("Open PR ↗")
             open_btn.setObjectName("link")
@@ -1686,7 +1687,7 @@ class PullRequestBanner(QFrame):
             checkout_btn.setToolTip("Put this pull request's code in the scanned folder so Verify can check it.")
             checkout_btn.setVisible(not pr["checked_out"])
             verify_btn = QPushButton("Verify")
-            verify_btn.setToolTip(f"Verify {', '.join(pr['ids'])} in one run against the scanned folder's code.")
+            verify_btn.setToolTip(f"Verify {', '.join(pr['open_ids'])} in one run against the scanned folder's code.")
             if pr["checked_out"]:
                 verify_btn.setObjectName("primary")
             else:
@@ -2519,12 +2520,15 @@ class ScanPage(QWidget):
         repo = self._repo_dir()
         self.link_pr_btn.setVisible(repo is not None)
         prs = {}
-        for f in self._findings:
+        for f in self._findings:  # every PR, with all the findings it fixes
             url = f.details.get("pr_url")
-            if url and f.status == "PR open":
+            if url:
                 pr = prs.setdefault(url, {"url": url, "number": f.details.get("pr_number") or pr_number(url),
-                                          "branch": f.details.get("pr_branch", ""), "ids": []})
+                                          "branch": f.details.get("pr_branch", ""), "ids": [], "open_ids": []})
                 pr["ids"].append(f.id)
+                if f.status == "PR open":
+                    pr["open_ids"].append(f.id)
+        prs = {url: pr for url, pr in prs.items() if pr["open_ids"]}  # a PR leaves the bar once all are verified
         branch = current_branch(repo) if prs and repo is not None and repo.is_dir() else ""
         for pr in prs.values():
             pr["checked_out"] = bool(pr["branch"]) and pr["branch"] == branch
