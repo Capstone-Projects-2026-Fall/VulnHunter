@@ -1848,7 +1848,11 @@ class FindingPanel(QFrame):
             self.cwe_link.setText(f"{finding.cwe} {name} ↗" if name else f"{finding.cwe} ↗")
             self.cwe_link.setToolTip(url)
         status = finding.status
-        self.accept_btn.setEnabled(status not in ("Fix accepted", "Verified", "Merged", "Disputed"))
+        if finding.details:  # live: the real fix flow (/vulnhunter-fix) is not wired in yet
+            self.accept_btn.setEnabled(False)
+            self.accept_btn.setToolTip("Not available for live scans yet. Fix the code yourself, then click Verify.")
+        else:
+            self.accept_btn.setEnabled(status not in ("Fix accepted", "Verified", "Merged", "Disputed"))
         self.dispute_btn.setEnabled(status not in ("Disputed", "Verified", "Merged"))
         if finding.details:  # live: re-check the scanned folder after you edit it
             can_verify = status not in ("Verified", "Disputed")

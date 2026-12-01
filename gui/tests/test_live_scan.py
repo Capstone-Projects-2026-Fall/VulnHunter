@@ -362,6 +362,7 @@ def test_verify_button_on_a_live_finding(qapp, fake_claude, target, tmp_path, mo
     finding = next(f for f in page._rows if f.id == "VULN-001")
     page._expand(page._rows.index(finding))
     assert page.panel.verify_btn.isEnabled()
+    assert not page.panel.accept_btn.isEnabled()  # the mocked Accept fix never touches live findings
     page.panel.verify_btn.click()
     deadline = time.monotonic() + 20
     while page._live is not None and time.monotonic() < deadline:
