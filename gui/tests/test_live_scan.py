@@ -145,6 +145,23 @@ def test_verify_prompt_and_verdicts(tmp_path):
     assert "Edit" in argv[argv.index("--allowedTools") + 1] and "Bash" in argv[argv.index("--disallowedTools") + 1]
 
 
+def test_fix_launcher_holds_no_key():
+    name, text = scan_runner.fix_launcher("/w/toy app", "/w/toy app/r_VULNHUNT_RESULTS_1", "VULN-001", "deepseek",
+                                          "/v/vulnhunt.sh", model="deepseek-x")
+    assert name == "vulnhunter-fix.command"
+    assert "cd '/w/toy app' || exit 1" in text
+    assert "export RESULTS_PATH='/w/toy app/r_VULNHUNT_RESULTS_1'" in text
+    assert "export DEEPSEEK_PRO_MODEL=deepseek-x" in text
+    assert text.splitlines()[-1].startswith("exec bash /v/vulnhunt.sh deepseek '/vulnhunter-fix ")
+    assert "Start with VULN-001." in text
+    name, text = scan_runner.fix_launcher(r"C:\w\toy", r"C:\w\toy\r_VULNHUNT_RESULTS_1", "VULN-002", "deepseek",
+                                          "unused", windows=True)
+    assert name == "vulnhunter-fix.cmd"
+    assert 'set "ANTHROPIC_AUTH_TOKEN=%DEEPSEEK_API_KEY%"' in text and 'set "ANTHROPIC_API_KEY="' in text
+    assert text.rstrip().splitlines()[-1].startswith('claude --model opus "/vulnhunter-fix ')
+    assert KEY not in text
+
+
 def test_command_is_read_only_and_never_holds_the_key():
     argv = scan_runner.build_command("PROMPT")
     assert argv[:3] == ["claude", "-p", "PROMPT"]
@@ -362,7 +379,7 @@ def test_verify_button_on_a_live_finding(qapp, fake_claude, target, tmp_path, mo
     finding = next(f for f in page._rows if f.id == "VULN-001")
     page._expand(page._rows.index(finding))
     assert page.panel.verify_btn.isEnabled()
-    assert not page.panel.accept_btn.isEnabled()  # the mocked Accept fix never touches live findings
+    assert page.panel.accept_btn.isEnabled()  # live: opens a /vulnhunter-fix session (tested below)
     page.panel.verify_btn.click()
     deadline = time.monotonic() + 20
     while page._live is not None and time.monotonic() < deadline:
@@ -372,6 +389,36 @@ def test_verify_button_on_a_live_finding(qapp, fake_claude, target, tmp_path, mo
     assert f"Verify: {verdict}. fake rationale" == page.panel.action_note.text()
     again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
     assert next(f for f in again.history[0].findings if f.id == "VULN-001").status == status
+
+
+def test_accept_fix_on_a_live_finding(qapp, fake_claude, target, tmp_path, monkeypatch):
+    import gui.main_gui as gui
+    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    window.new_scan()
+    page = window.scan_page
+    page.repo.setText(str(target))
+    page.model_box.setCurrentText("DeepSeek")
+    page.demo.setChecked(False)
+    page.start_scan()
+    deadline = time.monotonic() + 20
+    while page._live is not None and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    finding = next(f for f in page._rows if f.id == "VULN-001")
+    page._expand(page._rows.index(finding))
+    opened = []
+    monkeypatch.setattr(gui, "open_fix_terminal", lambda *args: opened.append(args) or "")
+    monkeypatch.setattr(gui.QMessageBox, "question", lambda *a, **k: gui.QMessageBox.Yes)
+
+    page.panel.accept_btn.click()  # not a git repo with a GitHub origin
+    assert "needs the repo on GitHub" in page.panel.action_note.text() and not opened
+
+    monkeypatch.setattr(gui, "scan_metadata", lambda repo: ("main [abc1234]", "https://github.com/me/toy-app"))
+    page.panel.accept_btn.click()
+    assert opened and opened[0][:4] == (str(target), page._results_dir, "VULN-001", "deepseek")
+    assert "Fix session opened" in page.panel.action_note.text()
+    assert finding.status == "Open"  # nothing is claimed until Verify says so
 
 
 def test_connected_settings_are_used_for_that_provider_only(qapp, tmp_path):

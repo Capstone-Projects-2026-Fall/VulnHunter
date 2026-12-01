@@ -8,6 +8,7 @@ environment, never into the command line or a file.
 import json
 import os
 import re
+import shlex
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -206,3 +207,42 @@ def read_verdicts(out):
             verdicts[str(item["finding_id"])] = (str(item.get("verdict", "INCONCLUSIVE")),
                                                  str(item.get("rationale", "")))
     return verdicts
+
+
+def build_fix_prompt(results_dir, finding_id):
+    """One-line kickoff for an interactive /vulnhunter-fix session in in-place mode."""
+    return (f"/vulnhunter-fix Use the local VulnHunter results in RESULTS_PATH ({results_dir}) "
+            f"in in-place mode. Start with {finding_id}.")
+
+
+def fix_launcher(repo, results_dir, finding_id, provider, vulnhunt_sh, model="", base_url="", windows=False):
+    """(file name, script text) that opens an interactive /vulnhunter-fix session in the scanned repo.
+
+    The script holds no secret: the key comes from the shell (DEEPSEEK_API_KEY, or the claude login).
+    macOS/Linux reuse vulnhunt.sh for the DeepSeek routing; Windows sets the same variables in cmd.
+    """
+    prompt = build_fix_prompt(results_dir, finding_id)
+    if not windows:
+        lines = ["#!/bin/bash", f"cd {shlex.quote(str(repo))} || exit 1",
+                 f"export RESULTS_PATH={shlex.quote(str(results_dir))}"]
+        if provider == "deepseek" and model:
+            lines.append(f"export DEEPSEEK_PRO_MODEL={shlex.quote(model)}")
+        if provider == "deepseek" and base_url:
+            lines.append(f"export DEEPSEEK_BASE_URL={shlex.quote(base_url)}")
+        lines.append(f"exec bash {shlex.quote(str(vulnhunt_sh))} {provider} {shlex.quote(prompt)}")
+        return "vulnhunter-fix.command", "\n".join(lines) + "\n"
+    lines = ["@echo off", f'cd /d "{repo}" || exit /b 1', f'set "RESULTS_PATH={results_dir}"']
+    if provider == "deepseek":
+        lines += [
+            'if "%DEEPSEEK_API_KEY%"=="" (echo DEEPSEEK_API_KEY is not set. & pause & exit /b 1)',
+            'set "ANTHROPIC_API_KEY="',
+            f'set "ANTHROPIC_BASE_URL={base_url or DEEPSEEK_BASE_URL}"',
+            'set "ANTHROPIC_AUTH_TOKEN=%DEEPSEEK_API_KEY%"',
+            f'set "ANTHROPIC_DEFAULT_OPUS_MODEL={model or DEEPSEEK_PRO_MODEL}"',
+            f'set "ANTHROPIC_DEFAULT_SONNET_MODEL={DEEPSEEK_FLASH_MODEL}"',
+            f'set "ANTHROPIC_DEFAULT_HAIKU_MODEL={DEEPSEEK_FLASH_MODEL}"',
+            'set "CLAUDE_CODE_SUBAGENT_MODEL=inherit"',
+            'set "API_TIMEOUT_MS=600000"',
+        ]
+    lines.append(f'claude --model opus "{prompt}"')
+    return "vulnhunter-fix.cmd", "\r\n".join(lines) + "\r\n"

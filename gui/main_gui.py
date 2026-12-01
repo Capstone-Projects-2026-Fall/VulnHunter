@@ -41,9 +41,9 @@ from gui.data.mock_data import (
     STATUS_GROUPS, finding_sort_key, severity_rank,
 )
 from gui.api_conn_page import ApiConnectorPage
-from gui.live_scan import LiveScan, prior_results
+from gui.live_scan import LiveScan, open_fix_terminal, prior_results
 from gui.results_parser import code_snippet, finding_issue, to_record
-from gui.scan_runner import is_repo_url
+from gui.scan_runner import is_repo_url, scan_metadata
 
 STYLE = """
 QWidget {
@@ -1689,6 +1689,7 @@ class FindingPanel(QFrame):
     """
     changed = pyqtSignal()  # the finding's status or decision changed
     verify_requested = pyqtSignal(object)  # a live finding: run the real verify on it
+    fix_requested = pyqtSignal(object)  # a live finding: open a /vulnhunter-fix session for it
     resized = pyqtSignal()  # the panel's height changed (a form opened, a note appeared)
     FIX_ACCEPTED_NOTE = ("Fix accepted (sample). A real run would write tests and open a pull request. "
                          "Nothing was changed.")
@@ -1848,9 +1849,10 @@ class FindingPanel(QFrame):
             self.cwe_link.setText(f"{finding.cwe} {name} ↗" if name else f"{finding.cwe} ↗")
             self.cwe_link.setToolTip(url)
         status = finding.status
-        if finding.details:  # live: the real fix flow (/vulnhunter-fix) is not wired in yet
-            self.accept_btn.setEnabled(False)
-            self.accept_btn.setToolTip("Not available for live scans yet. Fix the code yourself, then click Verify.")
+        if finding.details:  # live: opens an interactive /vulnhunter-fix session in a terminal
+            self.accept_btn.setEnabled(status not in ("Verified", "Disputed"))
+            self.accept_btn.setToolTip("Open a terminal that fixes this finding with /vulnhunter-fix (in-place: "
+                                       "writes tests, changes code, opens a pull request). Trusted repos only.")
         else:
             self.accept_btn.setEnabled(status not in ("Fix accepted", "Verified", "Merged", "Disputed"))
         self.dispute_btn.setEnabled(status not in ("Disputed", "Verified", "Merged"))
@@ -1879,6 +1881,10 @@ class FindingPanel(QFrame):
         self.changed.emit()
         self.resized.emit()
 
+    def show_note(self, text):
+        self._note(text)
+        self.resized.emit()
+
     def show_verdict(self, verdict, rationale):
         """Result of a real verify run on this (live) finding."""
         if verdict == "FIXED":
@@ -1889,6 +1895,9 @@ class FindingPanel(QFrame):
         self._done()
 
     def _accept_fix(self):
+        if self.finding.details:
+            self.fix_requested.emit(self.finding)
+            return
         self.finding.status = "Fix accepted"
         self._note(self.FIX_ACCEPTED_NOTE)
         self._done()
@@ -2176,6 +2185,7 @@ class ScanPage(QWidget):
         self.panel = FindingPanel(finding)
         self.panel.changed.connect(self._panel_changed)
         self.panel.verify_requested.connect(self._start_verify)
+        self.panel.fix_requested.connect(self._start_fix)
         self.panel.resized.connect(self._panel_resized)
         row = index + 1
         self.table.insertRow(row)
@@ -2438,6 +2448,31 @@ class ScanPage(QWidget):
         self.phrase_timer.start(self.PHRASE_INTERVAL_MS)
         live.start_verify(str(results.parent), str(results), [finding.id], provider,
                           conn.get("api_key", ""), conn.get("model_id", ""), conn.get("base_url", ""))
+
+    def _start_fix(self, finding):
+        """Open an interactive /vulnhunter-fix session (in-place) for one live finding."""
+        results = Path(self._results_dir) if self._results_dir else None
+        if results is None or not results.is_dir():
+            self.panel.show_note("The scan's results folder is gone, so this finding cannot be fixed from here.")
+            return
+        repo = results.parent
+        _branch, origin = scan_metadata(repo)
+        if not origin.startswith("https://github.com/"):
+            self.panel.show_note("In-place fixing needs the repo on GitHub: add an origin remote you can push to "
+                                 "(for example: gh repo create --private --source . --push).")
+            return
+        if QMessageBox.question(
+                self, "Fix with /vulnhunter-fix",
+                f"This opens a terminal running /vulnhunter-fix in {repo}.\n\nIt asks you questions there, "
+                "writes tests, changes code, runs the tests and opens a pull request. Only do this for code "
+                "you trust. Continue?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        provider = "deepseek" if self._live_model == "DeepSeek" else "claude"
+        conn = self._connection_for(provider)
+        error = open_fix_terminal(str(repo), str(results), finding.id, provider,
+                                  conn.get("model_id", ""), conn.get("base_url", ""))
+        self.panel.show_note(error or "Fix session opened in a terminal. Answer its questions there; "
+                                      "when it is done, click Verify.")
 
     def _on_verified(self, verdicts):
         self._close_progress()
