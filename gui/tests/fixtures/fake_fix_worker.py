@@ -29,6 +29,9 @@ emit(type="permission", id="2", tool="WebFetch", input='{"url": "https://example
 emit(type="line", text=f"got permission: {read().get('allow')}")
 emit(type="waiting")
 emit(type="line", text=f"got reply: {read().get('text')}")
+state = Path(config["repo"]) / ".vulnhunter-fix" / "state"
+state.mkdir(parents=True, exist_ok=True)
+(state / "VULN-001_result.json").write_text(json.dumps({"vuln_id": "VULN-001", "status": "VERIFIED_FULL"}))
 emit(type="line", text="Opened https://github.com/me/toy-app/pull/7")
 emit(type="waiting")
 read()

@@ -8,6 +8,7 @@ the reply box opens. The window never holds the API key: it is only in the worke
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 from PyQt5.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, QUrl, pyqtSignal
@@ -34,6 +35,21 @@ def fix_prerequisites():
     if find_program("gh") is None:
         return "The GitHub CLI (gh) was not found. Install it and run gh auth login."
     return ""
+
+
+def findings_in_session(repo, since):
+    """VULN ids the fix skill wrote a result for since `since` (<repo>/.vulnhunter-fix/state/*_result.json)."""
+    ids = []
+    for path in sorted((Path(repo) / ".vulnhunter-fix" / "state").glob("*_result.json")):
+        try:
+            if path.stat().st_mtime < since:
+                continue
+            vuln_id = str(json.loads(path.read_text(encoding="utf-8")).get("vuln_id", ""))
+        except (OSError, ValueError, AttributeError):
+            continue
+        if vuln_id.startswith("VULN-"):
+            ids.append(vuln_id)
+    return ids
 
 
 def answer_value(option_labels, other_text, multi):
@@ -134,9 +150,12 @@ class PermissionCard(QFrame):
 
 
 class FixSession(QDialog):
-    """One /vulnhunter-fix session for one finding. Signals: line(text), ended(PR URL or "")."""
+    """One /vulnhunter-fix session for one finding.
+
+    Signals: line(text), ended(PR URL or "", [VULN ids the session wrote results for]).
+    """
     line = pyqtSignal(str)
-    ended = pyqtSignal(str)
+    ended = pyqtSignal(str, list)
 
     def __init__(self, parent, repo, results_dir, finding_id, provider, connection, worker=WORKER):
         super().__init__(parent)
@@ -151,6 +170,7 @@ class FixSession(QDialog):
         self._card = None
         self._finished = False
         self._stopping = False
+        self._started = 0.0
 
         heading = QLabel(f"Fixing {finding_id} with /vulnhunter-fix")
         heading.setStyleSheet("font-size: 22px; font-weight: 600;")
@@ -233,6 +253,7 @@ class FixSession(QDialog):
         process.readyReadStandardError.connect(self._read_stderr)
         process.finished.connect(self._on_exit)
         self.process = process
+        self._started = time.time() - 1  # file times can be a little behind the clock
         process.start(sys.executable, [self.worker, json.dumps(config)])
         if not process.waitForStarted(5000):
             return "Could not start the fix session."
@@ -385,4 +406,4 @@ class FixSession(QDialog):
             note += "  Check out the pull request in the repo (gh pr checkout), then click Verify."
         self.status.setText(note)
         self._log(note)
-        self.ended.emit(self.pr_url)
+        self.ended.emit(self.pr_url, findings_in_session(self.repo, self._started) if self._started else [])

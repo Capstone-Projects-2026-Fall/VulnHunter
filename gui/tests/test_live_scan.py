@@ -154,6 +154,22 @@ def test_fix_env_removes_the_keys_the_fix_skill_rejects():
     assert "ANTHROPIC_API_KEY" not in env and "ANTHROPIC_AUTH_TOKEN" not in env  # uses the claude login
 
 
+def test_findings_in_session(tmp_path):
+    import os
+    from gui.fix_session import findings_in_session
+    state = tmp_path / ".vulnhunter-fix" / "state"
+    state.mkdir(parents=True)
+    old = state / "VULN-009_result.json"
+    old.write_text(json.dumps({"vuln_id": "VULN-009"}))
+    os.utime(old, (1000, 1000))  # from an earlier session
+    (state / "VULN-002_result.json").write_text(json.dumps({"vuln_id": "VULN-002"}))
+    (state / "VULN-001_result.json").write_text(json.dumps({"vuln_id": "VULN-001"}))
+    (state / "cluster_result.json").write_text(json.dumps({"vuln_id": "cluster-injection"}))
+    (state / "bad_result.json").write_text("not json")
+    assert findings_in_session(tmp_path, since=2000) == ["VULN-001", "VULN-002"]
+    assert findings_in_session(tmp_path / "missing", since=0) == []
+
+
 def test_answer_values():
     from gui.fix_session import answer_value
     assert answer_value(["Approve"], "", multi=False) == "Approve"
@@ -456,7 +472,7 @@ def test_fix_session_window(qapp, target, monkeypatch):
                          worker=FIXTURES / "fake_fix_worker.py")
     lines, ended = [], []
     session.line.connect(lines.append)
-    session.ended.connect(ended.append)
+    session.ended.connect(lambda pr, ids: ended.append((pr, ids)))
     assert session.start() == ""
 
     assert pump(qapp, lambda: isinstance(session._card, QuestionCard)), lines
@@ -475,8 +491,41 @@ def test_fix_session_window(qapp, target, monkeypatch):
     assert any(line.startswith("prompt: /vulnhunter-fix ") and "Start with VULN-001." in line for line in lines)
     assert 'got answer: {"Proceed to Phase 2?": "Approve"}' in lines
     assert "got permission: True" in lines and "got reply: continue anyway" in lines
-    assert ended == ["https://github.com/me/toy-app/pull/7"] and session.pr_btn.isVisibleTo(session)
+    assert ended == [("https://github.com/me/toy-app/pull/7", ["VULN-001"])] and session.pr_btn.isVisibleTo(session)
     assert session.stop_btn.text() == "Close" and not any(KEY in line for line in lines)
+
+
+def test_fix_session_end_marks_pr_open_and_verify_all(qapp, fake_claude, target, tmp_path, monkeypatch):
+    import gui.main_gui as gui
+    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    window.new_scan()
+    page = window.scan_page
+    page.repo.setText(str(target))
+    page.model_box.setCurrentText("DeepSeek")
+    page.demo.setChecked(False)
+    page.start_scan()
+    assert pump(qapp, lambda: page._live is None)
+    by_id = {f.id: f for f in page._findings}
+    page._expand(page._rows.index(by_id["VULN-001"]))
+    pr = "https://github.com/me/toy-app/pull/7"
+
+    page._on_fix_ended(by_id["VULN-001"], list(page._findings), pr, ["VULN-001", "VULN-002"])
+    assert [by_id[i].status for i in ("VULN-001", "VULN-002", "VULN-003")] == ["PR open", "PR open", "Open"]
+    assert pr in page.panel.action_note.text() and page.verify_all_btn.isVisibleTo(page)
+    statuses = {page.table.item(r, 0).text(): page.table.item(r, 4).text()
+                for r in range(page.table.rowCount()) if page.table.item(r, 4) is not None}
+    assert statuses["VULN-002"] == "PR open"
+
+    page.verify_all_btn.click()  # one verify run for both
+    assert pump(qapp, lambda: page._live is None)
+    assert [by_id[i].status for i in ("VULN-001", "VULN-002", "VULN-003")] == ["Verified", "Verified", "Open"]
+    assert page.panel.action_note.text() == "Verify: FIXED. fake rationale"
+    assert not page.verify_all_btn.isVisibleTo(page)
+
+    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    saved = {f.id: f for f in again.history[0].findings}
+    assert saved["VULN-002"].status == "Verified" and saved["VULN-002"].details["note"].startswith("Verify: FIXED")
 
 
 def test_connected_settings_are_used_for_that_provider_only(qapp, tmp_path):
