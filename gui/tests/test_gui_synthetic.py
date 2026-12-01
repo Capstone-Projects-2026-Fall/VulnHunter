@@ -1673,7 +1673,11 @@ def test_choosing_a_finding_opens_its_scan_with_the_details_open(qapp):
 
 
 def test_a_dispute_shows_up_on_the_board(qapp):
-    window = MainWindow(QSettings())
+    # Use the default settings (patched by isolated_settings to a temp
+    # file): a real QSettings() persists disputes to
+    # ~/.config/Unknown Organization.conf, so a second run would see
+    # "Disputed 2" instead of "Disputed 1".
+    window = MainWindow()
     window.show_findings()
     board = window.findings_page
     row = next(r for r, (_i, _repo, f) in enumerate(board._shown) if f.status == "Open")

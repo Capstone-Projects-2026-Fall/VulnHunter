@@ -55,6 +55,8 @@ def _anthropic_host(cfg: AgentConfig) -> str:
             return urlparse(cfg.anthropic.bedrock_base_url).hostname or ""
         region = cfg.anthropic.aws_region
         return f"bedrock-runtime.{region}.amazonaws.com" if region else ""
+    if cfg.anthropic.auth_mode == "deepseek":
+        return urlparse(cfg.anthropic.base_url).hostname or ""
     return "api.anthropic.com"
 
 
@@ -175,6 +177,12 @@ def build_claude_settings(
         # Blank → default credential chain.
         if cfg.anthropic.aws_profile:
             env["AWS_PROFILE"] = cfg.anthropic.aws_profile
+    elif cfg.anthropic.auth_mode == "deepseek":
+        # DeepSeek Anthropic-compatible endpoint (mirrors vulnhunt.sh):
+        # the base URL must not end in /v1, and the DeepSeek key is sent
+        # only as the auth token, never as ANTHROPIC_API_KEY.
+        env["ANTHROPIC_BASE_URL"] = cfg.anthropic.base_url
+        env["ANTHROPIC_AUTH_TOKEN"] = auth_token
     else:
         # Direct Anthropic API. The API key rides in as auth_token (from the
         # token provider) or falls back to the configured value.
