@@ -1,0 +1,391 @@
+"""Token-free tests for the real Fix and Verify wiring (Batch 4).
+
+Fix and Verify run a fake script instead of the real Claude Code CLI
+or agent, the same way test_agent_scan.py does.  No test here talks to
+a model, to GitHub, or to any API key: the fake script records the
+environment and argv it was given, so the tests can check that the key
+went through the environment only and never appeared on the command line.
+"""
+
+import copy
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+pytest.importorskip("PyQt5")
+from PyQt5.QtWidgets import QApplication
+
+from gui import agent_scan, fix_verify
+from gui import main_gui as gui
+from gui.data.mock_data import SAMPLE_FINDINGS
+
+FAKE_RUNNER = r'''
+import json, os, pathlib, sys, time
+mode, work = sys.argv[1], pathlib.Path(sys.argv[2])
+print("starting " + mode, flush=True)
+names = ["DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY",
+         "VULNHUNT_ANTHROPIC_AUTH_MODE", "VULNHUNT_ANTHROPIC_MODEL"]
+(work / "env.json").write_text(
+    json.dumps({n: os.environ.get(n) for n in names}))
+(work / "argv.json").write_text(json.dumps(sys.argv))
+if mode == "pause":
+    print("Phase complete: Parse. Awaiting approval at phase boundary.",
+          flush=True)
+    time.sleep(2)
+    print("continuing after approval", flush=True)
+elif mode == "fail":
+    print("boom: fix failed", flush=True)
+    sys.exit(3)
+print("done", flush=True)
+'''
+
+ISSUE_URL = "https://github.com/sample-org/sample-backend/issues/42"
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def fake_runner(tmp_path, monkeypatch):
+    script = tmp_path / "fake_runner.py"
+    script.write_text(FAKE_RUNNER)
+    return script
+
+
+def wait_until(cond, timeout=15.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        QApplication.processEvents()
+        time.sleep(0.05)
+    return cond()
+
+
+def context(tmp_path):
+    return {
+        "repo_url": "https://github.com/sample-org/sample-backend",
+        "results_dir": str(tmp_path / "results"),
+        "clone_dir": str(tmp_path),
+        "provider": "claude",
+        "model": "Claude Opus",
+        "model_id": "claude-opus-5-5",
+        "api_key": "SECRET-KEY",
+        "base_url": "",
+    }
+
+
+def make_panel(finding, ctx, fake, mode, tmp_path):
+    """A FindingPanel wired to the fake runner, with prompts auto-yes."""
+    panel = gui.FindingPanel(finding, context=ctx)
+    panel.confirm_fix = lambda *a: True
+    panel.confirm_verify = lambda *a: True
+    panel.phase_dialog = lambda line: True
+    panel.preflight_fix = lambda: None
+    panel.preflight_verify = lambda: None
+    panel.fix_command_factory = (
+        lambda results_dir, model_id, provider="claude": [
+            sys.executable, str(fake), mode, str(tmp_path)
+        ]
+    )
+    panel.verify_command_factory = (
+        lambda issue_url, model_id, scratch_dir: [
+            sys.executable, str(fake), mode, str(tmp_path)
+        ]
+    )
+    return panel
+
+
+# --- command builders -----------------------------------------------------
+
+
+def test_build_fix_command(tmp_path):
+    cmd = fix_verify.build_fix_command(
+        str(tmp_path / "results"), "claude-opus-5-5"
+    )
+    assert cmd == [
+        "claude",
+        "-p",
+        "--model",
+        "claude-opus-5-5",
+        "/vulnhunter-fix",
+        str(tmp_path / "results"),
+    ]
+    assert "--mode=fix" not in cmd
+    assert "SECRET" not in " ".join(cmd)
+
+
+def test_build_fix_command_rejects_deepseek(tmp_path):
+    with pytest.raises(ValueError, match="Claude"):
+        fix_verify.build_fix_command(
+            str(tmp_path), "deepseek-v4-pro", provider="deepseek"
+        )
+
+
+def test_build_fix_command_needs_results_dir():
+    with pytest.raises(ValueError, match="results"):
+        fix_verify.build_fix_command("", "claude-opus-5-5")
+
+
+def test_build_verify_command(tmp_path):
+    scratch = tmp_path / "verify-scratch"
+    cmd = fix_verify.build_verify_command(
+        ISSUE_URL, "deepseek-v4-pro", scratch
+    )
+    assert cmd == [
+        sys.executable,
+        "-m",
+        "agent",
+        "--mode=verify",
+        ISSUE_URL,
+        "--model",
+        "deepseek-v4-pro",
+        "--scratch-dir",
+        str(scratch),
+        "--no-post",
+        "--no-reopen",
+    ]
+    assert "--no-publish" not in cmd
+    assert "--no-issues" not in cmd
+    assert "SECRET" not in " ".join(cmd)
+
+
+def test_build_verify_command_rejects_bad_urls(tmp_path):
+    for bad in ("", "not-a-url", "https://github.com/owner/repo",
+                "https://github.com/owner/repo/issues/abc"):
+        with pytest.raises(ValueError, match="issue URL"):
+            fix_verify.build_verify_command(bad, "deepseek-v4-pro", tmp_path)
+
+
+def test_is_issue_url_and_phase_markers():
+    assert fix_verify.is_issue_url(ISSUE_URL)
+    assert not fix_verify.is_issue_url(
+        "https://github.com/sample-org/sample-backend")
+    assert fix_verify.is_phase_boundary(
+        "Phase complete: Parse. Awaiting approval at phase boundary.")
+    assert not fix_verify.is_phase_boundary("phase 1: recon")
+
+
+def test_checkout_dir(tmp_path):
+    assert fix_verify.checkout_dir(tmp_path) == tmp_path
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    assert fix_verify.checkout_dir(tmp_path) == repo
+
+# --- preflight ------------------------------------------------------------
+
+
+def test_preflight_fix_missing_claude(monkeypatch):
+    monkeypatch.setattr(fix_verify.shutil, "which", lambda name: None)
+    problem = fix_verify.preflight_fix()
+    assert problem and "Claude Code CLI" in problem
+
+
+def test_preflight_verify_uses_agent_preflight(monkeypatch):
+    monkeypatch.setattr(agent_scan, "preflight", lambda python=None: "boom")
+    assert fix_verify.preflight_verify() == "boom"
+
+
+# --- threads (fake script, real QThread) -----------------------------------
+
+
+def _run_thread(thread_cls, fake, mode, tmp_path, provider="claude"):
+    env = agent_scan.build_env(
+        provider, "SECRET-KEY",
+        "claude-opus-5-5" if provider == "claude" else "deepseek-v4-pro",
+    )
+    thread = thread_cls(
+        [sys.executable, str(fake), mode, str(tmp_path)], env, cwd=str(tmp_path)
+    )
+    got = {"lines": [], "phases": [], "done": None}
+    thread.line.connect(got["lines"].append)
+    if hasattr(thread, "phase_paused"):
+        thread.phase_paused.connect(got["phases"].append)
+    thread.done.connect(lambda *a: got.__setitem__("done", a))
+    thread.start()
+    assert wait_until(lambda: got["done"] is not None), "thread did not finish"
+    thread.wait()
+    return got
+
+
+def test_fix_thread_ok_records_env_not_argv(app, fake_runner, tmp_path):
+    got = _run_thread(fix_verify.FixThread, fake_runner, "ok", tmp_path)
+    ok, message, findings, lines = got["done"]
+    assert ok and findings == []
+    assert any("starting ok" in line for line in lines)
+    assert any("starting ok" in line for line in got["lines"])
+    env = json.loads((tmp_path / "env.json").read_text())
+    assert env["ANTHROPIC_API_KEY"] == "SECRET-KEY"
+    assert env["VULNHUNT_ANTHROPIC_MODEL"] == "claude-opus-5-5"
+    argv = json.loads((tmp_path / "argv.json").read_text())
+    assert "SECRET-KEY" not in " ".join(argv)
+
+
+def test_fix_thread_failure_reports_exit_code(app, fake_runner, tmp_path):
+    got = _run_thread(fix_verify.FixThread, fake_runner, "fail", tmp_path)
+    ok, message, findings, lines = got["done"]
+    assert not ok
+    assert "code 3" in message
+    assert any("boom: fix failed" in line for line in lines)
+
+
+def test_fix_thread_phase_pause_is_signalled(app, fake_runner, tmp_path):
+    got = _run_thread(fix_verify.FixThread, fake_runner, "pause", tmp_path)
+    assert got["phases"], "no phase_paused signal was emitted"
+    assert "Awaiting approval" in got["phases"][0]
+    assert got["done"][0]
+
+
+def test_verify_thread_ok_and_fail(app, fake_runner, tmp_path):
+    got = _run_thread(fix_verify.VerifyThread, fake_runner, "ok", tmp_path,
+                       provider="deepseek")
+    assert got["done"][0]
+    env = json.loads((tmp_path / "env.json").read_text())
+    assert env["DEEPSEEK_API_KEY"] == "SECRET-KEY"
+    assert env["VULNHUNT_ANTHROPIC_AUTH_MODE"] == "deepseek"
+    got = _run_thread(fix_verify.VerifyThread, fake_runner, "fail", tmp_path)
+    assert not got["done"][0]
+    assert "code 3" in got["done"][1]
+
+# --- FindingPanel ----------------------------------------------------------
+
+
+def test_fix_without_live_scan_explains_and_starts_nothing(app):
+    finding = copy.deepcopy(SAMPLE_FINDINGS[0])
+    finding.status = "Open"
+    panel = gui.FindingPanel(finding)
+    panel.accept_btn.click()
+    assert finding.status == "Open"
+    assert "live scan" in panel.action_note.text().lower()
+    assert panel._fix_thread is None
+    assert panel.accept_btn.isEnabled()
+
+
+def test_fix_starts_right_command_and_marks_fix_accepted(
+    app, fake_runner, tmp_path
+):
+    finding = copy.deepcopy(SAMPLE_FINDINGS[0])
+    finding.status = "Open"
+    finding.issue = 0  # live-scan finding: no GitHub issue URL
+    panel = make_panel(finding, context(tmp_path), fake_runner, "ok", tmp_path)
+    panel.accept_btn.click()
+    assert wait_until(lambda: finding.status == "Fix accepted"), (
+        "fix did not finish: " + panel.action_note.text()
+    )
+    assert "starting ok" in panel.run_log.toPlainText()
+    argv = json.loads((tmp_path / "argv.json").read_text())
+    assert "SECRET-KEY" not in " ".join(argv)
+    env = json.loads((tmp_path / "env.json").read_text())
+    assert env["ANTHROPIC_API_KEY"] == "SECRET-KEY"
+    assert not panel.accept_btn.isEnabled()
+    # No issue URL for a live-scan finding, so Verify stays disabled.
+    assert not panel.verify_btn.isEnabled()
+    assert "issue" in panel.verify_btn.toolTip().lower()
+
+
+def test_fix_failure_shows_log_and_recovers_buttons(app, fake_runner, tmp_path):
+    finding = copy.deepcopy(SAMPLE_FINDINGS[0])
+    finding.status = "Open"
+    panel = make_panel(finding, context(tmp_path), fake_runner, "fail", tmp_path)
+    panel.accept_btn.click()
+    assert wait_until(lambda: panel._fix_thread is None)
+    assert finding.status == "Open"
+    assert "Fix failed" in panel.action_note.text()
+    assert "boom: fix failed" in panel.run_log.toPlainText()
+    assert panel.accept_btn.isEnabled()
+    assert panel.accept_btn.text() == "Accept fix"
+
+
+def test_verify_without_issue_url_is_disabled_and_starts_nothing(
+    app, fake_runner, tmp_path
+):
+    finding = copy.deepcopy(SAMPLE_FINDINGS[0])
+    finding.issue = 0
+    finding.status = "Fix accepted"
+    assert finding.issue_url == ""
+    panel = make_panel(finding, context(tmp_path), fake_runner, "ok", tmp_path)
+    assert not panel.verify_btn.isEnabled()
+    assert "issue" in panel.verify_btn.toolTip().lower()
+    panel._verify()
+    assert panel._verify_thread is None
+    assert finding.status == "Fix accepted"
+    assert "issue" in panel.action_note.text().lower()
+
+
+def test_verify_without_token_is_disabled_and_starts_nothing(
+    app, fake_runner, tmp_path
+):
+    finding = copy.deepcopy(SAMPLE_FINDINGS[0])
+    finding.issue = 42
+    finding.status = "Fix accepted"
+    assert finding.issue_url != ""
+    ctx = context(tmp_path)
+    ctx["api_key"] = ""
+    panel = make_panel(finding, ctx, fake_runner, "ok", tmp_path)
+    assert not panel.verify_btn.isEnabled()
+    assert "token" in panel.verify_btn.toolTip().lower()
+    panel._verify()
+    assert panel._verify_thread is None
+    assert finding.status == "Fix accepted"
+    assert "token" in panel.action_note.text().lower()
+
+
+def test_verify_with_issue_url_starts_agent_verify(app, fake_runner, tmp_path):
+    finding = copy.deepcopy(SAMPLE_FINDINGS[0])
+    finding.status = "Fix accepted"
+    finding.issue = 42
+    assert finding.issue_url == ISSUE_URL
+    panel = make_panel(finding, context(tmp_path), fake_runner, "ok", tmp_path)
+    assert panel.verify_btn.isEnabled()
+    panel.verify_btn.click()
+    assert wait_until(lambda: finding.status == "Verified"), (
+        "verify did not finish: " + panel.action_note.text()
+    )
+    assert "starting ok" in panel.run_log.toPlainText()
+    argv = json.loads((tmp_path / "argv.json").read_text())
+    assert "SECRET-KEY" not in " ".join(argv)
+    assert not panel.verify_btn.isEnabled()
+
+
+def test_verify_failure_keeps_fix_accepted(app, fake_runner, tmp_path):
+    finding = copy.deepcopy(SAMPLE_FINDINGS[0])
+    finding.status = "Fix accepted"
+    finding.issue = 42
+    panel = make_panel(finding, context(tmp_path), fake_runner, "fail", tmp_path)
+    panel.verify_btn.click()
+    assert wait_until(lambda: panel._verify_thread is None)
+    assert finding.status == "Fix accepted"
+    assert "Not verified" in panel.action_note.text()
+    assert "boom: fix failed" in panel.run_log.toPlainText()
+    assert panel.verify_btn.isEnabled()
+
+
+def test_verify_before_fix_does_not_start(app, fake_runner, tmp_path):
+    finding = copy.deepcopy(SAMPLE_FINDINGS[0])
+    finding.status = "Open"
+    finding.issue = 42
+    panel = make_panel(finding, context(tmp_path), fake_runner, "ok", tmp_path)
+    panel._verify()
+    assert panel._verify_thread is None
+    assert finding.status == "Open"
+
+
+def test_fix_phase_pause_asks_operator(app, fake_runner, tmp_path):
+    finding = copy.deepcopy(SAMPLE_FINDINGS[0])
+    finding.status = "Open"
+    panel = make_panel(finding, context(tmp_path), fake_runner, "pause", tmp_path)
+    asked = []
+    panel.phase_dialog = lambda line: asked.append(line) or True
+    panel.accept_btn.click()
+    assert wait_until(lambda: len(asked) == 1), "phase dialog was not shown"
+    assert "Awaiting approval" in asked[0]
+    assert wait_until(lambda: finding.status == "Fix accepted")
+    assert "Awaiting approval" in panel.run_log.toPlainText()

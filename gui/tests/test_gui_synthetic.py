@@ -12,6 +12,8 @@ mock GUI behaves as designed; they do not test real VulnHunter output.
 from dataclasses import replace
 
 import pytest
+import sys
+import time
 from PyQt5.QtCore import QEvent, QPoint, Qt
 from PyQt5.QtGui import QKeyEvent
 from PyQt5.QtCore import QSettings
@@ -38,6 +40,23 @@ def qapp():
     if app is None:
         app = QApplication([])
     yield app
+
+
+_FAKE_RUNNER = r'''
+import sys
+print("starting ok", flush=True)
+print("done", flush=True)
+'''
+
+
+def wait_until(cond, timeout=15.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        QApplication.processEvents()
+        time.sleep(0.05)
+    return cond()
 
 
 def run_demo_scan(page):
@@ -478,7 +497,7 @@ def test_home_page_widgets_use_the_sized_object_names(qapp):
     assert home.findChild(gui.QPushButton, "homeNewScan") is not None
 
 
-# Findings open under their row; Accept fix, Dispute and Verify (all mocked)
+# Findings open under their row; Accept fix and Verify run the real agent, Dispute is mocked.
 
 def scan_with_findings(qapp):
     page = ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
@@ -596,24 +615,45 @@ def test_the_details_row_gets_the_height_it_needs(qapp):
     window.close()
 
 
-def test_accept_fix_then_verify(qapp):
+def test_accept_fix_then_verify(qapp, tmp_path):
+    script = tmp_path / "fake_runner.py"
+    script.write_text(_FAKE_RUNNER)
     page = scan_with_findings(qapp)
     panel = open_finding(page, "VULN-005")
     finding = panel.finding
     assert not panel.verify_btn.isEnabled() and panel.verify_btn.toolTip() == "Accept the fix first."
-
+    # Sample data has no live scan attached, so Accept fix explains itself
+    # instead of changing the status.
     panel.accept_btn.click()
-    assert finding.status == "Fix accepted"
+    assert finding.status == "Open"
+    assert "live scan" in panel.action_note.text().lower()
+    # With a live scan attached, a real fix run marks it Fix accepted.
+    panel.context = {
+        "repo_url": "https://github.com/sample-org/sample-backend",
+        "results_dir": str(tmp_path / "results"),
+        "clone_dir": str(tmp_path),
+        "provider": "claude",
+        "model": "Claude Opus",
+        "model_id": "claude-opus-5-5",
+        "api_key": "SECRET-KEY",
+        "base_url": "",
+    }
+    panel.confirm_fix = lambda *a: True
+    panel.confirm_verify = lambda *a: True
+    panel.phase_dialog = lambda line: True
+    panel.preflight_fix = lambda: None
+    panel.preflight_verify = lambda: None
+    panel.fix_command_factory = lambda results_dir, model_id, provider="claude": [sys.executable, str(script), str(tmp_path)]
+    panel.verify_command_factory = lambda issue_url, model_id, scratch_dir: [sys.executable, str(script), str(tmp_path)]
+    panel.accept_btn.click()
+    assert wait_until(lambda: finding.status == "Fix accepted"), panel.action_note.text()
     assert table_column(page, 4)[page._rows.index(finding)] == "Fix accepted"
     assert not panel.accept_btn.isEnabled() and panel.verify_btn.isEnabled()
-    assert "Nothing was changed" in panel.action_note.text()
     assert gui.status_group(finding.status) == "In progress"
-
     panel.verify_btn.click()
-    assert finding.status == "Verified" and not panel.verify_btn.isEnabled()
-    assert "Mocked" in panel.action_note.text()
+    assert wait_until(lambda: finding.status == "Verified"), panel.action_note.text()
+    assert not panel.verify_btn.isEnabled()
     assert table_column(page, 4)[page._rows.index(finding)] == "Verified"
-
 
 def test_dispute_needs_a_reason_and_other_needs_a_note(qapp):
     page = scan_with_findings(qapp)
@@ -1363,11 +1403,13 @@ def test_status_change_keeps_the_row_colour(qapp):
     from PyQt5.QtGui import QColor
     page = scan_with_findings(qapp)
     panel = open_finding(page, "VULN-005")
-    panel.accept_btn.click()
+    # Accept fix no longer flips the status on sample data, so change it
+    # the way a real fix run would and check the row keeps its colour.
+    panel.finding.status = "Fix accepted"
+    panel._done()
     row = page._rows.index(panel.finding)
     assert page.table.item(row, 4).text() == "Fix accepted"
     assert page.table.item(row, 4).background().color() == QColor(gui.SEVERITY_COLORS["High"][0])
-
 
 def test_tracker_counts_use_the_tier_colours(qapp):
     tracker = gui.SeverityTracker()
@@ -1747,12 +1789,20 @@ def test_pressing_the_action_buttons_does_not_jump_to_the_bottom(qapp):
     panel = open_finding(page, "VULN-005")
     qapp.processEvents()
     bar = page.table.verticalScrollBar()
-    for button in (panel.accept_btn, panel.verify_btn, panel.dispute_btn):
+    for button in (panel.accept_btn, panel.verify_btn):
         button.click()
         qapp.processEvents()
         # moves by at most a few lines, never to the end of the table
         assert bar.value() < bar.maximum() - 100
         assert page.table.rowViewportPosition(page._rows.index(panel.finding)) > -page.table.rowHeight(0)
+    # Dispute now opens the decision form (it used to be disabled here
+    # because Accept fix had already flipped the status to Verified).
+    # Opening the form grows the panel and scrolls it into view, but the
+    # table must still not jump to the end.
+    panel.dispute_btn.click()
+    qapp.processEvents()
+    assert panel.decision_form.isVisible()
+    assert bar.value() < bar.maximum() - 100
     window.close()
 
 

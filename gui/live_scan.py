@@ -108,6 +108,8 @@ def start_live_scan(page, selected_model: str) -> None:
     page._fill_table([])
     page._live_started = time.monotonic()
     page._live_repo, page._live_model = repo, selected_model
+    page._live_clone_dir = str(clone_dir)
+    page._live_results_dir = ""
     page.output.appendPlainText(f"[scan] target: {repo}\n[scan] model: {model_id}\n")
     page._set_inputs_editable(False)
     page.scan_btn.setText("Stop")
@@ -119,6 +121,9 @@ def start_live_scan(page, selected_model: str) -> None:
 
 
 def _finish(page, ok: bool, message: str, findings, lines) -> None:
+    agent = getattr(page, "agent", None)
+    if agent is not None:
+        page._live_results_dir = getattr(agent, "results_dir", "") or ""
     page._agent = None
     page._set_inputs_editable(True)
     page.scan_btn.setText("Scan")

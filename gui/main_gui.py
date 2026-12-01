@@ -41,6 +41,7 @@ from gui.data.mock_data import (
     STATUS_GROUPS, finding_sort_key, severity_rank,
 )
 from gui.api_conn_page import ApiConnectorPage
+from gui import agent_scan, fix_verify
 
 STYLE = """
 QWidget {
@@ -1640,18 +1641,49 @@ class ResultBanner(QFrame):
 class FindingPanel(QFrame):
     """What opens under a clicked finding: the issue, where it is, the proposed fix, and the actions.
 
-    Accept fix, Dispute and Verify are mocked: they change sample data only and never touch a repository.
+    Accept fix and Verify run the real agent (see gui/fix_verify.py).
+    Dispute only changes sample data and never touches a repository.
     """
     changed = pyqtSignal()  # the finding's status or decision changed
     resized = pyqtSignal()  # the panel's height changed (a form opened, a note appeared)
-    FIX_ACCEPTED_NOTE = ("Fix accepted (sample). A real run would write tests and open a pull request. "
-                         "Nothing was changed.")
-    VERIFIED_NOTE = "Verified (sample verdict: fixed). Mocked: nothing was actually checked."
+    FIX_ACCEPTED_NOTE = (
+        "Fix accepted: the /vulnhunter-fix run finished (exit 0). "
+        "Check the run log and the branch or pull request it opened."
+    )
+    VERIFIED_NOTE = (
+        "Verified: python -m agent --mode=verify passed for this finding's "
+        "GitHub issue (exit 0)."
+    )
+    NO_FIX_CONTEXT_NOTE = (
+        "Accept fix needs a live scan first: no repository, results or model "
+        "is attached to this finding."
+    )
+    NO_ISSUE_NOTE = (
+        "Verify needs a GitHub issue URL for this finding. Live scans use "
+        "--no-issues, so their findings have no issue URL and cannot be "
+        "verified this way."
+    )
     REASON_PROMPT = "Choose a reason"
 
-    def __init__(self, finding):
+    def __init__(self, finding, context=None):
         super().__init__()
         self.finding = finding
+        self.context = dict(context or {})
+        self._fix_thread = None
+        self._verify_thread = None
+        self._fix_log_lines = []
+        self._verify_log_lines = []
+        # Injectables for tests (live_scan-style): factories, preflights
+        # and confirm/phase dialogs per action; None means the real one.
+        self.fix_command_factory = None
+        self.verify_command_factory = None
+        self.fix_thread_factory = None
+        self.verify_thread_factory = None
+        self.preflight_fix = None
+        self.preflight_verify = None
+        self.confirm_fix = None
+        self.confirm_verify = None
+        self.phase_dialog = None
         self.setObjectName("findingPanel")
         colours = SEVERITY_COLORS.get(finding.severity)
         accent = colours[1] if colours else "#38BDF8"
@@ -1686,7 +1718,10 @@ class FindingPanel(QFrame):
         self.accept_btn.setObjectName("primary")
         self.dispute_btn = QPushButton("Dispute")
         self.verify_btn = QPushButton("Verify")
-        self.accept_btn.setToolTip("Accept the proposed fix (mocked: shows what a real run would do).")
+        self.accept_btn.setToolTip(
+            "Run /vulnhunter-fix on the cloned repo for this scan. "
+            "Needs a live scan, the Claude model and the Claude Code CLI."
+        )
         self.dispute_btn.setToolTip("Dispute this finding: false positive, handled elsewhere, or the fix would "
                                     "break something. A reason is required.")
         self.accept_btn.clicked.connect(self._accept_fix)
@@ -1755,6 +1790,12 @@ class FindingPanel(QFrame):
         box.addSpacing(4)
         box.addLayout(actions)
         box.addWidget(self.decision_form)
+        self.run_log = QPlainTextEdit()
+        self.run_log.setObjectName("fix-verify-log")
+        self.run_log.setReadOnly(True)
+        self.run_log.setMaximumHeight(160)
+        self.run_log.setVisible(False)
+        self._panel_layout = box
         self.refresh()
 
     @staticmethod
@@ -1800,12 +1841,36 @@ class FindingPanel(QFrame):
             self.cwe_link.setText(f"{finding.cwe} {name} ↗" if name else f"{finding.cwe} ↗")
             self.cwe_link.setToolTip(url)
         status = finding.status
-        self.accept_btn.setEnabled(status not in ("Fix accepted", "Verified", "Merged", "Disputed"))
-        self.dispute_btn.setEnabled(status not in ("Disputed", "Verified", "Merged"))
-        can_verify = status in ("Fix accepted", "PR open", "Merged")
-        self.verify_btn.setEnabled(can_verify)
-        self.verify_btn.setToolTip("Check that the fix resolved the finding (mocked on sample data)." if can_verify
-                                   else "Accept the fix first.")
+        self.accept_btn.setEnabled(
+            status not in ("Fix accepted", "Verified", "Merged", "Disputed")
+            and not self._running()
+        )
+        self.dispute_btn.setEnabled(
+            status not in ("Disputed", "Verified", "Merged")
+            and not self._running()
+        )
+        can_verify = status in ("Fix accepted", "PR open", "Merged") and bool(
+            self.finding.issue_url
+        ) and bool(self.context.get("api_key"))
+        self.verify_btn.setEnabled(can_verify and not self._running())
+        if self._running():
+            self.verify_btn.setToolTip("A fix or verify run is in progress.")
+        elif status not in ("Fix accepted", "PR open", "Merged"):
+            self.verify_btn.setToolTip("Accept the fix first.")
+        elif not self.finding.issue_url:
+            self.verify_btn.setToolTip(
+                "Verify needs a GitHub issue URL for this finding."
+            )
+        elif not self.context.get("api_key"):
+            self.verify_btn.setToolTip(
+                "Verify needs an API key and a GitHub token. "
+                "Run a live scan with a connected key first, "
+                "and make sure 'gh auth status' succeeds."
+            )
+        else:
+            self.verify_btn.setToolTip(
+                "Run python -m agent --mode=verify for this finding's issue."
+            )
         if finding.decision:
             text = f"{finding.decision}: {finding.reason}"
             if finding.note:
@@ -1822,15 +1887,221 @@ class FindingPanel(QFrame):
         self.changed.emit()
         self.resized.emit()
 
+    def _running(self):
+        return self._fix_thread is not None or self._verify_thread is not None
+
+    def _show_log(self):
+        if getattr(self, "_panel_layout", None) is not None and self.run_log.parent() is None:
+            self._panel_layout.addWidget(self.run_log)
+        if not self.run_log.isVisible():
+            self.run_log.setVisible(True)
+            self.resized.emit()
+
+    def _append_log(self, line, kind):
+        if kind == "fix":
+            self._fix_log_lines.append(line)
+        else:
+            self._verify_log_lines.append(line)
+        if not self.run_log.isVisible():
+            self.run_log.setVisible(True)
+            self.resized.emit()
+        self.run_log.appendPlainText(line)
+
+    def _fix_context_problem(self):
+        ctx = self.context
+        if not ctx.get("repo_url") or not ctx.get("results_dir"):
+            return self.NO_FIX_CONTEXT_NOTE
+        if ctx.get("provider") != "claude":
+            return (
+                "Fix runs the /vulnhunter-fix Claude Code skill, so it needs "
+                f"the Claude model. This scan used {ctx.get('provider') or 'no model'}."
+            )
+        if not ctx.get("model_id"):
+            return "Fix needs a model id (Claude Opus)."
+        if not ctx.get("api_key"):
+            return (
+                "Fix needs an API key. Open the API Connector page, enter a "
+                "key and press Connect, then try again."
+            )
+        return None
+
+    def _confirm_fix(self, repo, results, model_id):
+        return QMessageBox.question(
+            self,
+            "Run a real fix?",
+            "This runs /vulnhunter-fix on the cloned repo for:\n"
+            f"{repo}\nResults: {results}\nModel: {model_id}\n\n"
+            "The skill can open pull requests and makes many model calls, "
+            "which costs real tokens. Continue?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        ) == QMessageBox.Yes
+
+    def _confirm_verify(self, issue_url, model_id):
+        return QMessageBox.question(
+            self,
+            "Run a real verify?",
+            "This runs python -m agent --mode=verify for:\n"
+            f"{issue_url}\nModel: {model_id}\n\n"
+            "Verify makes model calls, which costs real tokens, and needs "
+            "a GitHub token in the environment. Continue?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        ) == QMessageBox.Yes
+
+    def _phase_dialog_default(self, line):
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Fix paused at a phase boundary")
+        dialog.setText(
+            "The /vulnhunter-fix skill paused at a phase boundary:\n"
+            f"{line}\n\n"
+            "Approve writes 'Approve' to the fix process. That resume step "
+            "has not been verified against a live Claude Code run: if the "
+            "fix does not continue, stop it instead. Nothing is marked "
+            "fixed while the run is paused."
+        )
+        approve = dialog.addButton("Approve", QMessageBox.AcceptRole)
+        dialog.addButton("Stop fix", QMessageBox.RejectRole)
+        dialog.exec_()
+        return dialog.clickedButton() is approve
+
+    def _on_fix_line(self, line):
+        self._append_log(line, "fix")
+
+    def _on_fix_phase(self, line):
+        dialog = self.phase_dialog or self._phase_dialog_default
+        thread = self._fix_thread
+        if thread is None:
+            return
+        if dialog(line):
+            thread.approve()
+        else:
+            thread.cancel()
+
+    def _on_fix_done(self, ok, message, findings, lines):
+        self._fix_thread = None
+        self.accept_btn.setText("Accept fix")
+        if ok:
+            self.finding.status = "Fix accepted"
+            self._note(f"{self.FIX_ACCEPTED_NOTE} ({message})")
+        else:
+            self._note(f"Fix failed: {message} See the run log below.")
+        self._done()
+
     def _accept_fix(self):
-        self.finding.status = "Fix accepted"
-        self._note(self.FIX_ACCEPTED_NOTE)
+        if self._running():
+            return
+        problem = self._fix_context_problem()
+        if problem:
+            self._note(problem)
+            return
+        ctx = self.context
+        repo = ctx["repo_url"]
+        results = ctx["results_dir"]
+        provider = ctx["provider"]
+        model_id = ctx["model_id"]
+        confirm = self.confirm_fix or self._confirm_fix
+        if not confirm(repo, results, model_id):
+            self._note("Fix cancelled.")
+            return
+        preflight = self.preflight_fix or fix_verify.preflight_fix
+        problem = preflight()
+        if problem:
+            self._note(problem)
+            return
+        try:
+            env = agent_scan.build_env(
+                provider, ctx["api_key"], model_id, ctx.get("base_url", "")
+            )
+            factory = self.fix_command_factory or fix_verify.build_fix_command
+            command = factory(results, model_id, provider=provider)
+        except ValueError as exc:
+            self._note(str(exc))
+            return
+        clone_dir = ctx.get("clone_dir") or str(Path(results).parent)
+        cwd = fix_verify.checkout_dir(clone_dir)
+        self._fix_log_lines = []
+        self.run_log.clear()
+        self._show_log()
+        self._note(
+            f"Fix running: /vulnhunter-fix on {repo}. See the run log below."
+        )
+        thread_factory = self.fix_thread_factory or fix_verify.FixThread
+        thread = thread_factory(command, env, cwd=str(cwd), prerun=preflight)
+        thread.line.connect(self._on_fix_line)
+        thread.phase_paused.connect(self._on_fix_phase)
+        thread.done.connect(self._on_fix_done)
+        self._fix_thread = thread
+        self.accept_btn.setText("Fix running\u2026")
+        self.refresh()
+        thread.start()
+
+    def _on_verify_line(self, line):
+        self._append_log(line, "verify")
+
+    def _on_verify_done(self, ok, message, findings, lines):
+        self._verify_thread = None
+        if ok:
+            self.finding.status = "Verified"
+            self._note(f"{self.VERIFIED_NOTE} ({message})")
+        else:
+            self._note(f"Not verified: {message} See the run log below.")
         self._done()
 
     def _verify(self):
-        self.finding.status = "Verified"
-        self._note(self.VERIFIED_NOTE)
-        self._done()
+        if self._running():
+            return
+        if not self.finding.issue_url:
+            self._note(self.NO_ISSUE_NOTE)
+            return
+        if self.finding.status not in ("Fix accepted", "PR open", "Merged"):
+            self._note("Accept the fix first.")
+            return
+        ctx = self.context
+        if not ctx.get("model_id") or not ctx.get("api_key"):
+            self._note(
+                "Verify needs the live scan's model and API key, "
+                "and a GitHub token in the environment. "
+                "Run a live scan first, then verify."
+            )
+            return
+        confirm = self.confirm_verify or self._confirm_verify
+        if not confirm(self.finding.issue_url, ctx["model_id"]):
+            self._note("Verify cancelled.")
+            return
+        preflight = self.preflight_verify or fix_verify.preflight_verify
+        problem = preflight()
+        if problem:
+            self._note(problem)
+            return
+        try:
+            env = agent_scan.build_env(
+                ctx["provider"], ctx["api_key"], ctx["model_id"],
+                ctx.get("base_url", ""),
+            )
+            scratch = fix_verify.default_scratch_dir(ctx.get("results_dir"))
+            scratch.mkdir(parents=True, exist_ok=True)
+            factory = self.verify_command_factory or fix_verify.build_verify_command
+            command = factory(self.finding.issue_url, ctx["model_id"], scratch)
+        except (ValueError, OSError) as exc:
+            self._note(str(exc))
+            return
+        self._verify_log_lines = []
+        self.run_log.clear()
+        self._show_log()
+        self._note(
+            "Verify running: python -m agent --mode=verify "
+            f"{self.finding.issue_url}. See the run log below."
+        )
+        thread_factory = self.verify_thread_factory or fix_verify.VerifyThread
+        thread = thread_factory(
+            command, env, cwd=str(fix_verify.AGENT_DIR), prerun=preflight
+        )
+        thread.line.connect(self._on_verify_line)
+        thread.done.connect(self._on_verify_done)
+        self._verify_thread = thread
+        self.refresh()
+        thread.start()
 
     def _open_form(self):
         self.decision_title.setText(f"Dispute: {self.finding.id}")
@@ -2085,9 +2356,40 @@ class ScanPage(QWidget):
                 return True
         return False
 
+    def _fix_verify_context(self):
+        selected = getattr(self, "_live_model", "") or ""
+        label = (selected or "").strip().lower()
+        if label.startswith("claude"):
+            provider = "claude"
+        elif label.startswith("deepseek"):
+            provider = "deepseek"
+        else:
+            provider = ""
+        model_id = MODEL_IDS.get(selected, "")
+        settings = {}
+        get_settings = getattr(self, "settings_provider", None)
+        if callable(get_settings) and provider:
+            try:
+                settings = get_settings(provider) or {}
+            except Exception:
+                settings = {}
+        return {
+            "repo_url": getattr(self, "_live_repo", "") or "",
+            "results_dir": getattr(self, "_live_results_dir", "") or "",
+            "clone_dir": getattr(self, "_live_clone_dir", "") or "",
+            "provider": provider,
+            "model": selected,
+            "model_id": model_id,
+            "api_key": settings.get("api_key", "") if isinstance(settings, dict) else "",
+            "base_url": settings.get("base_url", "") if isinstance(settings, dict) else "",
+        }
+
     def _expand(self, index):
         finding = self._rows[index]
-        self.panel = FindingPanel(finding)
+        self.panel = FindingPanel(finding, context=self._fix_verify_context())
+        for name in ("fix_command_factory", "verify_command_factory", "fix_thread_factory", "verify_thread_factory", "preflight_fix", "preflight_verify", "confirm_fix", "confirm_verify", "phase_dialog"):
+            if hasattr(self, name):
+                setattr(self.panel, name, getattr(self, name))
         self.panel.changed.connect(self._panel_changed)
         self.panel.resized.connect(self._panel_resized)
         row = index + 1

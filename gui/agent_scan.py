@@ -188,6 +188,7 @@ class AgentScan(QThread):
         self._proc: Optional[subprocess.Popen] = None
         self._cancelled = False
         self._lock = threading.Lock()
+        self.results_dir = ""
 
     def cancel(self) -> None:
         with self._lock:
@@ -241,6 +242,7 @@ class AgentScan(QThread):
             self.done.emit(False, "The scan finished but no results folder was reported.", [], lines)
         else:
             try:
+                self.results_dir = results_dir
                 findings = parse_results_dir(results_dir)
             except Exception as e:
                 self.done.emit(False, f"Could not read the results in {results_dir}: {e}", [], lines)
