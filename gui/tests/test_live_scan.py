@@ -5,13 +5,14 @@ No network, no API key and no real claude: tests/fixtures/fake_claude.py stands 
 import json
 import os
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 import pytest
 from PyQt5.QtCore import QSettings
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QLabel
 
 import gui.live_scan as live_scan
 from gui import scan_runner
@@ -49,6 +50,66 @@ def fake_claude(tmp_path, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "a-claude-key-that-must-not-reach-deepseek")
     monkeypatch.delenv("FAKE_CLAUDE_MODE", raising=False)
     return script
+
+
+@pytest.fixture
+def fake_gh(tmp_path, monkeypatch):
+    """Put a fake `gh` first on PATH (pr view / pr checkout, see fixtures/fake_gh.py)."""
+    bin_dir = tmp_path / "ghbin"
+    bin_dir.mkdir()
+    if os.name == "nt":
+        (bin_dir / "gh.cmd").write_text(f'@"{sys.executable}" "{FIXTURES / "fake_gh.py"}" %*\n')
+    else:
+        script = bin_dir / "gh"
+        script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FIXTURES / "fake_gh.py"}" "$@"\n')
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    return bin_dir
+
+
+BRANCH = "vulnfix/injection-hardening"
+PR = "https://github.com/me/toy-app/pull/7"
+
+
+def make_git_repo(folder, branch=BRANCH):
+    """A git repo on main, with a fix branch that the fix skill still holds in its own worktree."""
+    def git(*args):
+        subprocess.run(["git", *args], cwd=folder, check=True, capture_output=True)
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    git("add", ".")
+    git("commit", "-q", "-m", "toy")
+    git("checkout", "-q", "-b", branch)
+    (folder / "app.py").write_text("print('fixed')\n")
+    git("commit", "-qam", "fix")
+    git("checkout", "-q", "main")
+    worktree = folder / ".vulnhunter-fix" / "worktrees" / "abc123"
+    git("worktree", "add", "-q", str(worktree), branch)
+    return worktree
+
+
+def write_fix_results(folder, ids, branch=BRANCH):
+    state = folder / ".vulnhunter-fix" / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    for vuln_id in ids:
+        (state / f"{vuln_id}_result.json").write_text(json.dumps(
+            {"vuln_id": vuln_id, "status": "VERIFIED_FULL", "branch": branch}))
+
+
+def run_live_scan(qapp, tmp_path, target, monkeypatch):
+    """A main window with a finished live scan of target (fake claude), on the Scan page."""
+    import gui.main_gui as gui
+    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    window.new_scan()
+    page = window.scan_page
+    page.repo.setText(str(target))
+    page.model_box.setCurrentText("DeepSeek")
+    page.demo.setChecked(False)
+    page.start_scan()
+    assert pump(qapp, lambda: page._live is None)
+    return window, page
 
 
 @pytest.fixture
@@ -168,6 +229,34 @@ def test_findings_in_session(tmp_path):
     (state / "bad_result.json").write_text("not json")
     assert findings_in_session(tmp_path, since=2000) == ["VULN-001", "VULN-002"]
     assert findings_in_session(tmp_path / "missing", since=0) == []
+
+
+def test_vuln_ids_from_answers():
+    from gui.fix_session import vuln_ids
+    answers = {"Which findings?": ["#1 — VULN-001 — SQLi", "VULN-PLATFORM-AUTHN — no auth", "VULN-001 again"],
+               "Proceed?": "Approve"}
+    assert vuln_ids(answers) == ["VULN-001", "VULN-PLATFORM-AUTHN"]
+
+
+def test_scope_question_says_one_pull_request(qapp):
+    from gui.fix_session import SCOPE_HINT, QuestionCard
+    scope = QuestionCard([{"question": "Which findings?", "multiSelect": True, "options": [
+        {"label": "#1 — VULN-001 — SQLi", "description": "High+"}, {"label": "#2 — VULN-002", "description": ""}]}])
+    checkpoint = QuestionCard([{"question": "Proceed?", "multiSelect": False, "options": [
+        {"label": "Approve", "description": ""}, {"label": "Pause", "description": ""}]}])
+    assert SCOPE_HINT in [label.text() for label in scope.findChildren(QLabel)]
+    assert SCOPE_HINT not in [label.text() for label in checkpoint.findChildren(QLabel)]
+
+
+def test_checkout_pull_request(fake_gh, target):
+    from gui.fix_session import checkout_pull_request, current_branch, pr_info
+    worktree = make_git_repo(target)
+    assert pr_info(target, "7") == {"number": 7, "url": PR, "branch": BRANCH, "state": "OPEN"}
+    (target / "app.py").write_text("edited\n")
+    assert "uncommitted changes" in checkout_pull_request(target, 7, BRANCH)
+    subprocess.run(["git", "checkout", "--", "app.py"], cwd=target, check=True)
+    assert checkout_pull_request(target, 7, BRANCH) == ""
+    assert current_branch(target) == BRANCH and not worktree.exists()
 
 
 def test_answer_values():
@@ -428,7 +517,10 @@ def test_accept_fix_on_a_live_finding(qapp, fake_claude, target, tmp_path, monke
     class FakeSession:
         def __init__(self, parent, repo, results, finding_id, provider, connection):
             opened.append((str(repo), str(results), finding_id, provider))
-            self.line, self.ended = FakeSignal(), FakeSignal()
+            self.line, self.selected, self.ended = FakeSignal(), FakeSignal(), FakeSignal()
+
+        def is_running(self):
+            return True
 
         def start(self):
             return ""
@@ -470,13 +562,19 @@ def test_fix_session_window(qapp, target, monkeypatch):
     results = scan_runner.prepare_results_dir(target)
     session = FixSession(None, target, results, "VULN-001", "deepseek", {"api_key": KEY},
                          worker=FIXTURES / "fake_fix_worker.py")
-    lines, ended = [], []
+    lines, ended, picked = [], [], []
     session.line.connect(lines.append)
+    session.selected.connect(picked.append)
     session.ended.connect(lambda pr, ids: ended.append((pr, ids)))
     assert session.start() == ""
 
     assert pump(qapp, lambda: isinstance(session._card, QuestionCard)), lines
     session._card._rows[0][2][0][1].setChecked(True)  # "Approve"
+    first = session._card
+    session._card.submit_btn.click()
+    assert pump(qapp, lambda: isinstance(session._card, QuestionCard) and session._card is not first), lines
+    for _label, box in session._card._rows[0][2]:  # Scope: both findings
+        box.setChecked(True)
     session._card.submit_btn.click()
     assert pump(qapp, lambda: isinstance(session._card, PermissionCard)), lines
     session._card.allow_btn.click()
@@ -491,42 +589,85 @@ def test_fix_session_window(qapp, target, monkeypatch):
     assert any(line.startswith("prompt: /vulnhunter-fix ") and "Start with VULN-001." in line for line in lines)
     assert 'got answer: {"Proceed to Phase 2?": "Approve"}' in lines
     assert "got permission: True" in lines and "got reply: continue anyway" in lines
+    assert picked == [["VULN-001", "VULN-002"]]
     assert ended == [("https://github.com/me/toy-app/pull/7", ["VULN-001"])] and session.pr_btn.isVisibleTo(session)
     assert session.stop_btn.text() == "Close" and not any(KEY in line for line in lines)
 
 
-def test_fix_session_end_marks_pr_open_and_verify_all(qapp, fake_claude, target, tmp_path, monkeypatch):
+def statuses(by_id, *ids):
+    return [by_id[i].status for i in ids]
+
+
+def test_fix_lifecycle(qapp, fake_claude, fake_gh, target, tmp_path, monkeypatch):
+    """Open -> Fixing (picked on the scope card) -> PR open -> checked out -> Verified, and saved."""
     import gui.main_gui as gui
-    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
-    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
-    window.new_scan()
-    page = window.scan_page
-    page.repo.setText(str(target))
-    page.model_box.setCurrentText("DeepSeek")
-    page.demo.setChecked(False)
-    page.start_scan()
-    assert pump(qapp, lambda: page._live is None)
+    from gui.fix_session import current_branch
+    make_git_repo(target)
+    window, page = run_live_scan(qapp, tmp_path, target, monkeypatch)
     by_id = {f.id: f for f in page._findings}
-    untouched = by_id["VULN-003"].status  # not covered by the PR: must not change
+    untouched = by_id["VULN-003"].status  # not picked: must never change
     page._expand(page._rows.index(by_id["VULN-001"]))
-    pr = "https://github.com/me/toy-app/pull/7"
+    ctx = page._fix_context(by_id["VULN-001"])
 
-    page._on_fix_ended(by_id["VULN-001"], list(page._findings), pr, ["VULN-001", "VULN-002"])
-    assert [by_id[i].status for i in ("VULN-001", "VULN-002", "VULN-003")] == ["PR open", "PR open", untouched]
-    assert pr in page.panel.action_note.text() and page.verify_all_btn.isVisibleTo(page)
-    statuses = {page.table.item(r, 0).text(): page.table.item(r, 4).text()
-                for r in range(page.table.rowCount()) if page.table.item(r, 4) is not None}
-    assert statuses["VULN-002"] == "PR open"
+    page._on_fix_selected(ctx, ["VULN-001", "VULN-002"])
+    assert statuses(by_id, "VULN-001", "VULN-002", "VULN-003") == ["Fixing", "Fixing", untouched]
+    assert "together with VULN-002 (one pull request)" in page.panel.action_note.text()
+    assert not page.panel.accept_btn.isEnabled() and not page.panel.verify_btn.isEnabled()
 
-    page.verify_all_btn.click()  # one verify run for both
+    write_fix_results(target, ["VULN-001", "VULN-002"])
+    page._on_fix_ended(ctx, PR, ["VULN-001", "VULN-002"])
+    assert statuses(by_id, "VULN-001", "VULN-002", "VULN-003") == ["PR open", "PR open", untouched]
+    assert by_id["VULN-002"].details["pr_branch"] == BRANCH
+    assert "In pull request #7 together with VULN-002" in page.panel.action_note.text()
+    row = page.pr_banner.rows[PR]
+    assert "Pull request #7 fixes VULN-001, VULN-002" in row["label"].text() and "not checked out" in row["label"].text()
+
+    monkeypatch.setattr(gui.QMessageBox, "question", lambda *a, **k: gui.QMessageBox.Yes)
+    row["checkout_btn"].click()
+    assert current_branch(target) == BRANCH
+    row = page.pr_banner.rows[PR]
+    assert "checked out here" in row["label"].text() and not row["checkout_btn"].isVisibleTo(page.pr_banner)
+
+    row["verify_btn"].click()  # one verify run for the PR's findings
     assert pump(qapp, lambda: page._live is None)
-    assert [by_id[i].status for i in ("VULN-001", "VULN-002", "VULN-003")] == ["Verified", "Verified", untouched]
+    assert statuses(by_id, "VULN-001", "VULN-002", "VULN-003") == ["Verified", "Verified", untouched]
     assert page.panel.action_note.text() == "Verify: FIXED. fake rationale"
-    assert not page.verify_all_btn.isVisibleTo(page)
+    assert page.pr_banner.isHidden()
 
     again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
     saved = {f.id: f for f in again.history[0].findings}
-    assert saved["VULN-002"].status == "Verified" and saved["VULN-002"].details["note"].startswith("Verify: FIXED")
+    assert saved["VULN-002"].status == "Verified" and saved["VULN-002"].details["pr_number"] == 7
+
+
+def test_fix_session_without_a_pull_request_restores_status(qapp, fake_claude, target, tmp_path, monkeypatch):
+    import gui.main_gui as gui
+    window, page = run_live_scan(qapp, tmp_path, target, monkeypatch)
+    by_id = {f.id: f for f in page._findings}
+    before = statuses(by_id, "VULN-001", "VULN-002")
+    ctx = page._fix_context(by_id["VULN-001"])
+    page._on_fix_selected(ctx, ["VULN-002"])
+    assert by_id["VULN-002"].status == "Fixing"
+    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    assert {f.id: f for f in again.history[0].findings}["VULN-002"].status == "Open"  # stale Fixing is not kept
+    page._on_fix_ended(ctx, "", [])
+    assert statuses(by_id, "VULN-001", "VULN-002") == before
+    assert by_id["VULN-002"].details["note"] == "The fix session ended without a pull request for this finding."
+    assert by_id["VULN-001"].details["note"] == "Fix session ended without a pull request."
+    assert page.pr_banner.isHidden()
+
+
+def test_link_pull_request(qapp, fake_claude, fake_gh, target, tmp_path, monkeypatch):
+    import gui.main_gui as gui
+    window, page = run_live_scan(qapp, tmp_path, target, monkeypatch)
+    by_id = {f.id: f for f in page._findings}
+    assert page.link_pr_btn.isVisibleTo(page)
+    write_fix_results(target, ["VULN-001", "VULN-002"])
+    write_fix_results(target, ["VULN-003"], branch="vulnfix/other")
+    monkeypatch.setattr(gui.QInputDialog, "getText", lambda *a, **k: ("7", True))
+    page._link_pr()
+    assert statuses(by_id, "VULN-001", "VULN-002") == ["PR open", "PR open"]
+    assert by_id["VULN-003"].status != "PR open"
+    assert "Pull request #7 fixes VULN-001, VULN-002" in page.pr_banner.rows[PR]["label"].text()
 
 
 def test_connected_settings_are_used_for_that_provider_only(qapp, tmp_path):

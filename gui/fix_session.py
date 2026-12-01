@@ -7,6 +7,7 @@ the reply box opens. The window never holds the API key: it is only in the worke
 """
 import json
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -24,6 +25,8 @@ from gui.scan_runner import build_fix_prompt, fix_env
 WORKER = Path(__file__).resolve().parent / "fix_worker.py"
 FIX_SKILL_DIR = Path("~/.claude/skills/vulnhunter-fix").expanduser()
 PR_URL_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+VULN_ID_RE = re.compile(r"VULN-[A-Z0-9]+(?:-[A-Z0-9]+)*")
+SCOPE_HINT = "Every finding you check is fixed together in one pull request."
 OTHER = "Other…"
 STOP_GRACE_MS = 3000
 
@@ -37,19 +40,104 @@ def fix_prerequisites():
     return ""
 
 
-def findings_in_session(repo, since):
-    """VULN ids the fix skill wrote a result for since `since` (<repo>/.vulnhunter-fix/state/*_result.json)."""
-    ids = []
+def fix_results(repo, since=0.0):
+    """[{"id", "branch", "status"}] the fix skill wrote since `since` (<repo>/.vulnhunter-fix/state/*_result.json)."""
+    results = []
     for path in sorted((Path(repo) / ".vulnhunter-fix" / "state").glob("*_result.json")):
         try:
             if path.stat().st_mtime < since:
                 continue
-            vuln_id = str(json.loads(path.read_text(encoding="utf-8")).get("vuln_id", ""))
+            data = json.loads(path.read_text(encoding="utf-8"))
+            vuln_id = str(data.get("vuln_id", ""))
         except (OSError, ValueError, AttributeError):
             continue
         if vuln_id.startswith("VULN-"):
-            ids.append(vuln_id)
+            results.append({"id": vuln_id, "branch": str(data.get("branch", "")), "status": str(data.get("status", ""))})
+    return results
+
+
+def findings_in_session(repo, since):
+    """VULN ids the fix skill wrote a result for since `since`."""
+    return [r["id"] for r in fix_results(repo, since)]
+
+
+def vuln_ids(answers):
+    """VULN ids named in a question card's answers (option labels or typed text), in order, without repeats."""
+    ids = []
+    for value in answers.values():
+        for text in value if isinstance(value, list) else [value]:
+            for vuln_id in VULN_ID_RE.findall(str(text)):
+                if vuln_id not in ids:
+                    ids.append(vuln_id)
     return ids
+
+
+def pr_number(url):
+    match = re.search(r"/pull/(\d+)", url or "")
+    return int(match.group(1)) if match else 0
+
+
+def _run(args, cwd, timeout=60):
+    """(exit code, output) of a command; the error text when it fails."""
+    try:
+        done = subprocess.run(args, cwd=str(cwd), capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, str(e)
+    return done.returncode, (done.stdout if done.returncode == 0 else (done.stderr or done.stdout)).strip()
+
+
+def current_branch(repo):
+    code, out = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo, timeout=15)
+    return out if code == 0 else ""
+
+
+def pr_info(repo, ref):
+    """{"number", "url", "branch", "state"} of a pull request (number or URL) via gh, or an error message."""
+    gh = find_program("gh")
+    if gh is None:
+        return "The GitHub CLI (gh) was not found. Install it and run gh auth login."
+    code, out = _run([gh, "pr", "view", str(ref), "--json", "number,url,headRefName,state"], repo)
+    if code != 0:
+        return f"Could not read pull request {ref}: {out}"
+    try:
+        data = json.loads(out)
+        return {"number": int(data["number"]), "url": str(data["url"]), "branch": str(data["headRefName"]),
+                "state": str(data.get("state", ""))}
+    except (ValueError, KeyError, TypeError):
+        return f"Unexpected answer from gh for pull request {ref}."
+
+
+def checkout_pull_request(repo, number, branch):
+    """Check out a fix session's pull request in the scanned folder, so Verify sees the fixed code.
+
+    Refuses when tracked files have uncommitted changes. The fix skill keeps the PR branch checked out
+    in its own worktree under .vulnhunter-fix/worktrees/; that worktree is removed first (its work is
+    already in the pull request). A worktree anywhere else is left alone. Returns an error or "".
+    """
+    repo = Path(repo)
+    gh = find_program("gh")
+    if gh is None:
+        return "The GitHub CLI (gh) was not found. Install it and run gh auth login."
+    code, out = _run(["git", "status", "--porcelain", "--untracked-files=no"], repo, timeout=15)
+    if code != 0:
+        return f"git status failed: {out}"
+    if out:
+        return "The scanned folder has uncommitted changes. Commit or stash them, then try again."
+    if branch:
+        code, out = _run(["git", "worktree", "list", "--porcelain"], repo, timeout=15)
+        skill_worktrees = (repo / ".vulnhunter-fix" / "worktrees").resolve()
+        for block in out.split("\n\n") if code == 0 else []:
+            fields = dict(line.split(" ", 1) for line in block.splitlines() if " " in line)
+            path = Path(fields.get("worktree", "")).resolve()
+            if fields.get("branch") != f"refs/heads/{branch}" or path == repo.resolve():
+                continue
+            if skill_worktrees not in path.parents:
+                return f"Branch {branch} is checked out in another worktree ({path}). Free it there, then try again."
+            code, err = _run(["git", "worktree", "remove", "--force", str(path)], repo, timeout=30)
+            if code != 0:
+                return f"Could not remove the fix session's worktree: {err}"
+    code, out = _run([gh, "pr", "checkout", str(number)], repo, timeout=120)
+    return "" if code == 0 else f"gh pr checkout {number} failed: {out}"
 
 
 def answer_value(option_labels, other_text, multi):
@@ -78,6 +166,12 @@ class QuestionCard(QFrame):
             title.setStyleSheet("font-weight: 600;")
             box.addWidget(title)
             multi = bool(q.get("multiSelect"))
+            if multi and any(VULN_ID_RE.search(f"{o.get('label', '')} {o.get('description', '')}")
+                             for o in q.get("options", [])):
+                hint = QLabel(SCOPE_HINT)
+                hint.setObjectName("muted")
+                hint.setWordWrap(True)
+                box.addWidget(hint)
             group = None if multi else QButtonGroup(self)
             buttons = []
             for option in q.get("options", []):
@@ -152,9 +246,11 @@ class PermissionCard(QFrame):
 class FixSession(QDialog):
     """One /vulnhunter-fix session for one finding.
 
-    Signals: line(text), ended(PR URL or "", [VULN ids the session wrote results for]).
+    Signals: line(text), selected([VULN ids picked on a question card]),
+    ended(PR URL or "", [VULN ids the session wrote results for]).
     """
     line = pyqtSignal(str)
+    selected = pyqtSignal(list)
     ended = pyqtSignal(str, list)
 
     def __init__(self, parent, repo, results_dir, finding_id, provider, connection, worker=WORKER):
@@ -353,6 +449,10 @@ class FixSession(QDialog):
 
     def _answer(self, request_id, answers):
         self._log("Answer: " + "; ".join(f"{q} -> {a}" for q, a in answers.items()))
+        picked = vuln_ids(answers)
+        if picked:
+            self._log(f"Picked for this session (one pull request): {', '.join(picked)}")
+            self.selected.emit(picked)
         self._send(type="answer", id=request_id, answers=answers)
         self._clear_card()
         self.status.setText("Working...")

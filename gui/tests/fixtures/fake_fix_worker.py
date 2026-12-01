@@ -25,6 +25,11 @@ emit(type="ask", id="1", questions=[{
     "question": "Proceed to Phase 2?", "header": "Checkpoint", "multiSelect": False,
     "options": [{"label": "Approve", "description": "Plan the fix"}, {"label": "Pause", "description": "Stop here"}]}])
 emit(type="line", text=f"got answer: {json.dumps(read().get('answers'))}")
+emit(type="ask", id="1b", questions=[{
+    "question": "Which findings should I fix?", "header": "Scope", "multiSelect": True,
+    "options": [{"label": "#1 — VULN-001 — SQL injection", "description": "High+, CWE-89"},
+                {"label": "#2 — VULN-002 — command injection", "description": "High+, CWE-78"}]}])
+emit(type="line", text=f"got scope: {json.dumps(read().get('answers'))}")
 emit(type="permission", id="2", tool="WebFetch", input='{"url": "https://example.com"}')
 emit(type="line", text=f"got permission: {read().get('allow')}")
 emit(type="waiting")

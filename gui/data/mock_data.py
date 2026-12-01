@@ -363,7 +363,7 @@ def sample_repo_findings(repo=ALL_REPOS):
 # The findings board groups the statuses a finding can have into four columns of work.
 STATUS_GROUPS = {
     "Open": ("Open",),
-    "In progress": ("Fix proposed", "PR open", "Fix accepted"),
+    "In progress": ("Fixing", "Fix proposed", "PR open", "Fix accepted"),
     "Disputed": ("Disputed",),
     "Done": ("Verified", "Merged"),
 }
