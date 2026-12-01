@@ -2,6 +2,7 @@
 
 FAKE_CLAUDE_MODE: "ok" (default) writes the sample report, "sleep" waits to be stopped,
 "fail" exits with code 3 before writing anything.
+A /vulnhunt-fix-verify prompt writes verify_disposition.json instead, with FAKE_VERDICT (default FIXED).
 """
 import json
 import os
@@ -26,6 +27,17 @@ if mode == "sleep":
 if mode == "fail":
     print("fake failure", file=sys.stderr, flush=True)
     sys.exit(3)
+
+if prompt.startswith("/vulnhunt-fix-verify"):
+    out = Path(re.search(r"out:\s+(.+)", prompt).group(1).strip())
+    ids = re.search(r"fixed:\s+(.+)", prompt).group(1).strip().split(",")
+    tools = args[args.index("--allowedTools") + 1].split(",")
+    ok = "Edit" in tools and "Bash" not in tools and out.is_dir() and Path.cwd() == out.parent.parent
+    verdict = os.environ.get("FAKE_VERDICT", "FIXED") if ok else "INCONCLUSIVE"
+    (out / "verify_disposition.json").write_text(json.dumps({"schema_version": "1", "dispositions": [
+        {"finding_id": i, "verdict": verdict, "rationale": "fake rationale"} for i in ids]}))
+    emit({"type": "result", "subtype": "success", "is_error": False, "usage": {"input_tokens": 10}})
+    sys.exit(0)
 
 results = Path(re.search(r"VULNHUNT_DIR: (.+)", prompt).group(1).strip())
 expected = os.environ.get("FAKE_EXPECT_KEY", "")

@@ -131,6 +131,20 @@ def test_model_and_base_url_from_the_api_screen():
     assert scan_runner.build_command("P", "")[4] == "opus"
 
 
+def test_verify_prompt_and_verdicts(tmp_path):
+    out = scan_runner.prepare_verify_dir(tmp_path, stamp="2026-11-30-210000")
+    assert out == tmp_path / "verify_2026-11-30-210000" and out.is_dir()
+    prompt = scan_runner.build_verify_prompt("/r", "/r/x_VULNHUNT_RESULTS_1", ["VULN-001", "VULN-003"], out)
+    assert prompt.splitlines()[:6] == ["/vulnhunt-fix-verify", "", "Arguments:", "  repo:     /r",
+                                       "  report:   /r/x_VULNHUNT_RESULTS_1", "  fixed:    VULN-001,VULN-003"]
+    assert scan_runner.read_verdicts(out) == {}
+    (out / "verify_disposition.json").write_text(json.dumps({"dispositions": [
+        {"finding_id": "VULN-001", "verdict": "NOT_FIXED", "rationale": "still concatenated"}]}))
+    assert scan_runner.read_verdicts(out) == {"VULN-001": ("NOT_FIXED", "still concatenated")}
+    argv = scan_runner.build_command("P", "opus", scan_runner.VERIFY_TOOLS)
+    assert "Edit" in argv[argv.index("--allowedTools") + 1] and "Bash" in argv[argv.index("--disallowedTools") + 1]
+
+
 def test_command_is_read_only_and_never_holds_the_key():
     argv = scan_runner.build_command("PROMPT")
     assert argv[:3] == ["claude", "-p", "PROMPT"]
@@ -237,6 +251,20 @@ def test_live_scan_end_to_end(qapp, fake_claude, target):
     assert phases == [1, 3]
 
 
+def test_live_verify_end_to_end(qapp, fake_claude, target):
+    results = scan_runner.prepare_results_dir(target)
+    scan = LiveScan()
+    result = {}
+    scan.verified.connect(lambda verdicts: result.update(verdicts=verdicts))
+    scan.failed.connect(lambda message: result.update(error=message))
+    scan.start_verify(str(target), str(results), ["VULN-001"], "deepseek", KEY)
+    deadline = time.monotonic() + 20
+    while not result and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert result == {"verdicts": {"VULN-001": ("FIXED", "fake rationale")}}
+
+
 def test_live_scan_bad_folder(qapp):
     scan = LiveScan()
     errors = []
@@ -313,6 +341,36 @@ def test_scan_page_runs_a_live_scan(qapp, fake_claude, target, tmp_path, monkeyp
     again.delete_scan(0)
     third = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
     assert not any(r.results_dir for r in third.history)
+
+
+@pytest.mark.parametrize("verdict, status", [("FIXED", "Verified"), ("NOT_FIXED", "Open"), ("INCONCLUSIVE", "Open")])
+def test_verify_button_on_a_live_finding(qapp, fake_claude, target, tmp_path, monkeypatch, verdict, status):
+    import gui.main_gui as gui
+    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
+    monkeypatch.setenv("FAKE_VERDICT", verdict)
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    window.new_scan()
+    page = window.scan_page
+    page.repo.setText(str(target))
+    page.model_box.setCurrentText("DeepSeek")
+    page.demo.setChecked(False)
+    page.start_scan()
+    deadline = time.monotonic() + 20
+    while page._live is not None and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    finding = next(f for f in page._rows if f.id == "VULN-001")
+    page._expand(page._rows.index(finding))
+    assert page.panel.verify_btn.isEnabled()
+    page.panel.verify_btn.click()
+    deadline = time.monotonic() + 20
+    while page._live is not None and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert finding.status == status
+    assert f"Verify: {verdict}. fake rationale" == page.panel.action_note.text()
+    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    assert next(f for f in again.history[0].findings if f.id == "VULN-001").status == status
 
 
 def test_connected_settings_are_used_for_that_provider_only(qapp, tmp_path):

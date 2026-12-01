@@ -5,6 +5,7 @@ same way vulnhunt.sh starts it, and uses the skill's agent-driven path (a "Pre-r
 metadata" block) so it never stops to ask a question. The API key only ever goes into the
 environment, never into the command line or a file.
 """
+import json
 import os
 import re
 import subprocess
@@ -22,6 +23,9 @@ DEEPSEEK_FLASH_MODEL = "deepseek-v4-flash"
 
 # Read-only tool set: the agent's default (Agent, Glob, Read, Write) plus Grep. No Bash.
 ALLOWED_TOOLS = ["Agent", "Glob", "Grep", "Read", "Write"]
+
+# Tools the agent gives /vulnhunt-fix-verify (vulnhunter-agent/agent/verify_runner.py). No Bash.
+VERIFY_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Agent"]
 
 # Same wording vulnhunter-agent/agent/runner.py uses for headless, read-only scans.
 HEADLESS_NOTE = (
@@ -155,15 +159,50 @@ def build_env(provider, api_key="", base_env=None, model="", base_url=""):
     return env
 
 
-def build_command(prompt, model="opus"):
-    """claude argv for a headless scan that streams JSON events to stdout."""
+def build_command(prompt, model="opus", tools=None):
+    """claude argv for a headless run that streams JSON events to stdout. tools defaults to the scan's."""
     return [
         "claude", "-p", prompt,
         "--model", model or "opus",
         "--output-format", "stream-json", "--verbose",
         "--permission-mode", "acceptEdits",
-        "--allowedTools", ",".join(ALLOWED_TOOLS),
+        "--allowedTools", ",".join(tools or ALLOWED_TOOLS),
         # --allowedTools only pre-approves; some read-only shell commands still run without it.
         # Deny Bash outright so a read-only scan never executes anything.
         "--disallowedTools", "Bash",
     ]
+
+
+def prepare_verify_dir(results_dir, stamp=None):
+    """Create <results>/verify_<YYYY-MM-DD-HHMMSS>, the output folder the verify skill needs to exist."""
+    out = Path(results_dir) / f"verify_{stamp or _timestamp()}"
+    out.mkdir()
+    return out
+
+
+def build_verify_prompt(repo, report, finding_ids, out):
+    """The /vulnhunt-fix-verify kickoff, in the shape the agent's verify_runner uses. Paths are absolute."""
+    return "\n".join([
+        "/vulnhunt-fix-verify",
+        "",
+        "Arguments:",
+        f"  repo:     {repo}",
+        f"  report:   {report}",
+        f"  fixed:    {','.join(finding_ids)}",
+        f"  out:      {out}",
+        "",
+    ])
+
+
+def read_verdicts(out):
+    """{VULN id: (verdict, rationale)} from <out>/verify_disposition.json; {} if missing or unreadable."""
+    try:
+        data = json.loads((Path(out) / "verify_disposition.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    verdicts = {}
+    for item in data.get("dispositions", []) if isinstance(data, dict) else []:
+        if isinstance(item, dict) and item.get("finding_id"):
+            verdicts[str(item["finding_id"])] = (str(item.get("verdict", "INCONCLUSIVE")),
+                                                 str(item.get("rationale", "")))
+    return verdicts

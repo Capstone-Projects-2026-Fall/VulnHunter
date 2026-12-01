@@ -1688,6 +1688,7 @@ class FindingPanel(QFrame):
     Accept fix, Dispute and Verify are mocked: they change sample data only and never touch a repository.
     """
     changed = pyqtSignal()  # the finding's status or decision changed
+    verify_requested = pyqtSignal(object)  # a live finding: run the real verify on it
     resized = pyqtSignal()  # the panel's height changed (a form opened, a note appeared)
     FIX_ACCEPTED_NOTE = ("Fix accepted (sample). A real run would write tests and open a pull request. "
                          "Nothing was changed.")
@@ -1849,10 +1850,15 @@ class FindingPanel(QFrame):
         status = finding.status
         self.accept_btn.setEnabled(status not in ("Fix accepted", "Verified", "Merged", "Disputed"))
         self.dispute_btn.setEnabled(status not in ("Disputed", "Verified", "Merged"))
-        can_verify = status in ("Fix accepted", "PR open", "Merged")
+        if finding.details:  # live: re-check the scanned folder after you edit it
+            can_verify = status not in ("Verified", "Disputed")
+            self.verify_btn.setToolTip("Check the scanned folder again to see whether this finding is fixed."
+                                       if can_verify else "Already verified or disputed.")
+        else:
+            can_verify = status in ("Fix accepted", "PR open", "Merged")
+            self.verify_btn.setToolTip("Check that the fix resolved the finding (mocked on sample data)."
+                                       if can_verify else "Accept the fix first.")
         self.verify_btn.setEnabled(can_verify)
-        self.verify_btn.setToolTip("Check that the fix resolved the finding (mocked on sample data)." if can_verify
-                                   else "Accept the fix first.")
         if finding.decision:
             text = f"{finding.decision}: {finding.reason}"
             if finding.note:
@@ -1869,12 +1875,24 @@ class FindingPanel(QFrame):
         self.changed.emit()
         self.resized.emit()
 
+    def show_verdict(self, verdict, rationale):
+        """Result of a real verify run on this (live) finding."""
+        if verdict == "FIXED":
+            self.finding.status = "Verified"
+        elif verdict in ("NOT_FIXED", "PARTIAL"):
+            self.finding.status = "Open"
+        self._note(f"Verify: {verdict}. {rationale}".strip())
+        self._done()
+
     def _accept_fix(self):
         self.finding.status = "Fix accepted"
         self._note(self.FIX_ACCEPTED_NOTE)
         self._done()
 
     def _verify(self):
+        if self.finding.details:
+            self.verify_requested.emit(self.finding)
+            return
         self.finding.status = "Verified"
         self._note(self.VERIFIED_NOTE)
         self._done()
@@ -1951,8 +1969,10 @@ class ScanPage(QWidget):
         self._dim = None  # darkens the window behind it
         self._chart_repo = None
         self._phase = 0
-        self._live = None  # the LiveScan while a real scan runs
+        self._live = None  # the LiveScan while a real scan or verify runs
+        self._verify_finding = None
         self._live_model = ""
+        self._results_dir = ""  # results folder of the live scan on screen
 
         self.breadcrumb = Breadcrumb("Findings", "New scan")
         self.breadcrumb.back_clicked.connect(self.back_requested)
@@ -2066,6 +2086,7 @@ class ScanPage(QWidget):
         self.repo.clear()
         self.demo.setChecked(True)
         self.repo_chart_card.show()
+        self._results_dir = ""
         self._fill_table([])
         self._set_repo_chart(None)
         self.output.clear()
@@ -2084,6 +2105,7 @@ class ScanPage(QWidget):
         self._fill_table(record.findings)
         self._set_repo_chart(record.repo)
         self.repo_chart_card.setVisible(not record.results_dir)  # live scans have no trend data yet
+        self._results_dir, self._live_model = record.results_dir, record.model
         self.output.setPlainText("\n".join(record.output))
         self.breadcrumb.set_current(record.repo)
         self._set_inputs_editable(False)
@@ -2149,6 +2171,7 @@ class ScanPage(QWidget):
         finding = self._rows[index]
         self.panel = FindingPanel(finding)
         self.panel.changed.connect(self._panel_changed)
+        self.panel.verify_requested.connect(self._start_verify)
         self.panel.resized.connect(self._panel_resized)
         row = index + 1
         self.table.insertRow(row)
@@ -2378,6 +2401,7 @@ class ScanPage(QWidget):
             self._on_live_line(report.note)
             return
         record = to_record(report, self._live_model, self._run_output, tokens, duration)
+        self._results_dir = record.results_dir
         findings = record.findings
         self._scan_repo = record.repo
         if self.state_loader is not None:
@@ -2386,6 +2410,47 @@ class ScanPage(QWidget):
         self.breadcrumb.set_current(record.repo)
         self.finished.emit(record)
         self.banner.show_findings(findings, sample=False)
+
+    def _start_verify(self, finding):
+        """Run /vulnhunt-fix-verify for one live finding on the folder that was scanned."""
+        results = Path(self._results_dir) if self._results_dir else None
+        if results is None or not results.is_dir():
+            self.panel.show_verdict("INCONCLUSIVE", "The scan's results folder is gone, so it cannot be verified.")
+            return
+        provider = "deepseek" if self._live_model == "DeepSeek" else "claude"
+        conn = self._connection_for(provider)
+        self._verify_finding = finding
+        self._phase = 2  # Verification
+        self.phrases = PhraseRotator()
+        live = LiveScan(self)
+        live.line.connect(self._on_live_line)
+        live.verified.connect(self._on_verified)
+        live.failed.connect(self._on_verify_failed)
+        self._live = live
+        self._show_log()
+        self._open_progress()
+        self.progress.set_live(self._confirm_stop)
+        self.progress.note.setText(f"Verifying {finding.id}, read-only. This can take a few minutes.")
+        self.phrase_timer.start(self.PHRASE_INTERVAL_MS)
+        live.start_verify(str(results.parent), str(results), [finding.id], provider,
+                          conn.get("api_key", ""), conn.get("model_id", ""), conn.get("base_url", ""))
+
+    def _on_verified(self, verdicts):
+        self._close_progress()
+        self._live = None
+        finding = self._verify_finding
+        verdict, rationale = verdicts.get(finding.id, ("INCONCLUSIVE", "No verdict was written for this finding."))
+        self._show_verdict(finding, verdict, rationale)
+
+    def _on_verify_failed(self, message):
+        self._close_progress()
+        self._live = None
+        self._on_live_line(message)
+        self._show_verdict(self._verify_finding, "INCONCLUSIVE", message)
+
+    def _show_verdict(self, finding, verdict, rationale):
+        if self.panel is not None and self.panel.finding is finding:
+            self.panel.show_verdict(verdict, rationale)  # updates the row and saves through _panel_changed
 
     def _on_live_failed(self, message):
         self._close_progress()
@@ -2629,6 +2694,8 @@ class MainWindow(QMainWindow):
     def _on_finding_changed(self, repo, finding):
         if finding.decision == "Disputed":  # disputes are remembered between sessions
             save_dispute(self.app_settings, repo, finding)
+        if finding.details:  # a live finding: keep its new status in the saved history
+            save_live_history(self.app_settings, self.history)
 
     def show_repo_burndown(self, repo):
         """Open the Reports page on one repo's burndown (the big version of the scan page's chart)."""

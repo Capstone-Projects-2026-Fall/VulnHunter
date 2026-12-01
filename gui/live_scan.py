@@ -15,8 +15,8 @@ from PyQt5.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, pyqtSig
 
 from gui.results_parser import parse_report
 from gui.scan_runner import (
-    SCANS_DIR, build_command, build_env, build_prompt, clone_command, clone_dest, is_repo_url,
-    prepare_results_dir, scan_metadata,
+    SCANS_DIR, VERIFY_TOOLS, build_command, build_env, build_prompt, build_verify_prompt, clone_command,
+    clone_dest, is_repo_url, prepare_results_dir, prepare_verify_dir, read_verdicts, scan_metadata,
 )
 
 # Where the claude CLI usually lives when the app was started without a shell PATH (e.g. from Finder).
@@ -121,10 +121,12 @@ def describe_event(event, root):
 
 
 class LiveScan(QObject):
-    """One scan. Signals: line(text), phase(index), finished(report, tokens, duration), failed(message)."""
+    """One scan or verify run. Signals: line(text), phase(index), finished(report, tokens, duration),
+    verified({VULN id: (verdict, rationale)}), failed(message)."""
     line = pyqtSignal(str)
     phase = pyqtSignal(int)
     finished = pyqtSignal(object, str, str)
+    verified = pyqtSignal(object)
     failed = pyqtSignal(str)
 
     def __init__(self, parent=None):
@@ -136,6 +138,7 @@ class LiveScan(QObject):
         self._api_key = ""
         self._model = ""
         self._base_url = ""
+        self._verify_out = None
         self._buffer = b""
         self._phase = 0
         self._stopping = False
@@ -171,6 +174,35 @@ class LiveScan(QObject):
             return self._fail(f"Not a folder or a repository URL: {target_text or '(empty)'}")
         self._start_claude(folder.resolve())
 
+    def start_verify(self, repo, results_dir, finding_ids, provider, api_key="", model="", base_url=""):
+        """Run /vulnhunt-fix-verify on the scanned folder for these findings (read-only)."""
+        self._provider, self._api_key = provider, api_key
+        self._model, self._base_url = model, base_url
+        found = self._claude_and_env()
+        if found is None:
+            return
+        claude, env = found
+        try:
+            self._verify_out = prepare_verify_dir(results_dir)
+        except OSError as e:
+            return self._fail(f"Could not create the verify folder: {e}")
+        self.target, self.results_dir = Path(repo), Path(results_dir)
+        prompt = build_verify_prompt(repo, results_dir, finding_ids, self._verify_out)
+        argv = build_command(prompt, self._cli_model(), VERIFY_TOOLS)
+        self.line.emit(f"Verifying {', '.join(finding_ids)} in {repo} ({provider}, read-only)")
+        self._started = time.monotonic()
+        self._run(claude, argv[1:], str(repo), env, self._after_verify)
+
+    def _after_verify(self, code):
+        if self._stopping:
+            return self._fail("Verify stopped.")
+        verdicts = read_verdicts(self._verify_out)
+        if not verdicts:
+            return self._fail(f"Verify ended (exit code {code}) without writing verify_disposition.json.")
+        self.line.emit("Verify finished.")
+        self._done = True
+        self.verified.emit(verdicts)
+
     def _after_clone(self, code, dest):
         if self._stopping:
             return self._fail("Scan stopped.")
@@ -178,23 +210,35 @@ class LiveScan(QObject):
             return self._fail("git clone failed. Check the URL and that you can access the repository.")
         self._start_claude(dest)
 
-    def _start_claude(self, target):
+    def _claude_and_env(self):
+        """(claude path, environment), or None after reporting why not."""
         try:
             env = build_env(self._provider, self._api_key, model=self._model, base_url=self._base_url)
         except ValueError as e:
-            return self._fail(str(e))
+            self._fail(str(e))
+            return None
         claude = find_program("claude", env.get("PATH"))
         if claude is None:
-            return self._fail("The claude CLI was not found. Install Claude Code, then run ./install.sh.")
+            self._fail("The claude CLI was not found. Install Claude Code, then run ./install.sh.")
+            return None
+        return claude, env
+
+    def _cli_model(self):
+        # DeepSeek maps "opus" to its model through the environment; Claude takes the model directly.
+        return self._model if self._provider == "claude" and self._model else "opus"
+
+    def _start_claude(self, target):
+        found = self._claude_and_env()
+        if found is None:
+            return
+        claude, env = found
         try:
             self.results_dir = prepare_results_dir(target)
         except OSError as e:
             return self._fail(f"Could not create the results folder: {e}")
         self.target = Path(target)
         branch, repo_url = scan_metadata(target)
-        # DeepSeek maps "opus" to its model through the environment; Claude takes the model directly.
-        model = self._model if self._provider == "claude" and self._model else "opus"
-        argv = build_command(build_prompt(target, self.results_dir, branch, repo_url), model)
+        argv = build_command(build_prompt(target, self.results_dir, branch, repo_url), self._cli_model())
         self.line.emit(f"Scanning {target} ({self._provider}, read-only)")
         self.line.emit(f"Results: {self.results_dir}")
         self._started = time.monotonic()
