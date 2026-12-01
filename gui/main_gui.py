@@ -1916,6 +1916,7 @@ class ScanPage(QWidget):
         self._sort_order = Qt.AscendingOrder
         self._scan_repo = ""
         self.state_loader = None  # fn(repo, findings): marks findings disputed in earlier sessions
+        self.key_source = None  # fn(provider): API key connected in the app, or "" to use the shell or claude login
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._next_line)
         self.phrase_timer = QTimer(self)
@@ -2277,7 +2278,7 @@ class ScanPage(QWidget):
             self._toggle_log()
 
     def _api_key_for(self, provider):
-        return ""
+        return self.key_source(provider) if self.key_source is not None else ""
 
     def _start_live(self):
         target = self.repo.text().strip()
@@ -2566,6 +2567,7 @@ class MainWindow(QMainWindow):
         self.history_page.record_selected.connect(self.open_record)
         self.scan_page.finished.connect(self.add_record)
         self.scan_page.state_loader = lambda repo, findings: apply_disputes(self.app_settings, repo, findings)
+        self.scan_page.key_source = self._connected_key
         self.scan_page.finding_changed.connect(self._on_finding_changed)
         self.scan_page.repo_chart_requested.connect(self.show_repo_burndown)
         self.history_page.refresh(self.history)
@@ -2615,6 +2617,16 @@ class MainWindow(QMainWindow):
     def on_llm_connected(self, provider_key, provider_label):
         self.connected_provider = (provider_key, provider_label)
         self.status_pill.set_state("ok", f"Connected to {provider_label}")
+        # The scan's model menu follows the connected provider.
+        model = {"claude": "Claude Opus", "deepseek": "DeepSeek"}.get(provider_key)
+        if model:
+            self.scan_page.model_box.setCurrentText(model)
+
+    def _connected_key(self, provider):
+        """The key checked on the API screen, when the scan uses that provider. Held in memory only."""
+        if self.connected_provider and self.connected_provider[0] == provider:
+            return self.connector_page.get_settings(provider).get("api_key", "")
+        return ""
 
     def on_llm_disconnected(self):
         self.connected_provider = None
