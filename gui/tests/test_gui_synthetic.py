@@ -1425,6 +1425,56 @@ def test_sonar_scope_paints_at_every_size(qapp):
         assert not gui.RadarSpinner(size=size).grab().isNull()
 
 
+# Closed findings are muted; open work comes first
+
+def test_closed_findings_are_muted_and_listed_after_open_ones(qapp):
+    from PyQt5.QtGui import QColor
+    page = ScanPage([], [])
+    page._fill_table([Finding("V-1", "High+", "t", "a.py:1", "Verified"),
+                      Finding("V-2", "Low", "t", "a.py:2", "Open"),
+                      Finding("V-3", "High", "t", "a.py:3", "Disputed")])
+    assert table_column(page, 0) == ["V-2", "V-1", "V-3"]  # open first, then closed by severity
+    muted_bg, muted_text = gui.CLOSED_ROW
+    verified, disputed = 1, 2
+    assert page.table.item(0, 0).background().color() == QColor(gui.SEVERITY_COLORS["Low"][0])
+    for row in (verified, disputed):
+        for col in range(page.table.columnCount()):
+            assert page.table.item(row, col).background().color() == QColor(muted_bg)
+        assert page.table.item(row, 0).foreground().color() == QColor(muted_text)
+    assert page.table.item(verified, 1).foreground().color() == QColor(gui.SEVERITY_COLORS["High+"][1])
+    assert page.table.item(verified, 4).foreground().color() == QColor(gui.CLOSED_DONE_STATUS)
+    assert page.table.item(disputed, 4).foreground().color() == QColor(muted_text)
+    assert page.tracker.counts["High+"].text() == "0" and page.tracker.counts["Low"].text() == "1"
+    assert page.tracker.resolved.text() == "2 resolved" and page.tracker.resolved.isVisibleTo(page.tracker)
+
+
+def test_a_row_is_muted_when_its_finding_is_verified(qapp):
+    from PyQt5.QtGui import QColor
+    page = scan_with_findings(qapp)
+    panel = open_finding(page, "VULN-005")
+    before = int(page.tracker.counts[panel.finding.severity].text())
+    panel.accept_btn.click()
+    panel.verify_btn.click()
+    row = page._rows.index(panel.finding)
+    assert page.table.item(row, 4).text() == "Verified"
+    assert page.table.item(row, 0).background().color() == QColor(gui.CLOSED_ROW[0])
+    assert int(page.tracker.counts[panel.finding.severity].text()) == before - 1
+
+
+def test_findings_board_mutes_closed_findings(qapp):
+    from PyQt5.QtGui import QColor
+    from gui.data.mock_data import CLOSED_STATUSES
+    window = MainWindow()
+    window.show_findings()
+    table = window.findings_page.table
+    statuses = [table.item(r, 5).text() for r in range(table.rowCount())]
+    assert "Verified" in statuses
+    first_closed = next(i for i, status in enumerate(statuses) if status in CLOSED_STATUSES)
+    assert all(status not in CLOSED_STATUSES for status in statuses[:first_closed])
+    assert all(status in CLOSED_STATUSES for status in statuses[first_closed:])
+    assert table.item(first_closed, 0).background().color() == QColor(gui.CLOSED_ROW[0])
+
+
 # High+ is a deeper red than High
 
 def test_high_plus_text_is_a_deeper_red_than_high(qapp):
@@ -1541,7 +1591,9 @@ def test_scan_table_sorts_by_header_click(qapp):
     page = scan_with_findings(qapp)
     header = page.table.horizontalHeader()
     default = [f.id for f in page._rows]
-    assert [f.severity for f in page._rows] == sorted((f.severity for f in page._rows), key=gui.SEVERITY_ORDER.index)
+    # default order: open findings first, then closed ones, each by severity
+    key = [(not gui.is_open(f), gui.SEVERITY_ORDER.index(f.severity)) for f in page._rows]
+    assert key == sorted(key)
 
     page._toggle_sort(3)  # Location, ascending
     locations = [f.location for f in page._rows]

@@ -36,7 +36,7 @@ from gui.data.mock_data import (
     ALL_REPOS, BURNDOWN_BY_REPO, DISABLED_MODELS, HUNT_PHASE, DISPUTE_REASONS,
     Finding, MODEL_IDS, REPO_URL, SAMPLE_FINDINGS, SAMPLE_OUTPUT, SCAN_PHASES, SCAN_PHRASES, SEED_HISTORY,
     SEVERITY_ORDER, ScanRecord, burndown_series, burndown_totals, code_url, phase_of_line,
-    burndown_repo_key, cwe_name, cwe_url, latest_scan_indexes, open_by_severity, result_level, sample_fix,
+    burndown_repo_key, cwe_name, cwe_url, is_open, latest_scan_indexes, open_by_severity, result_level, sample_fix,
     repo_name, sample_issue, sample_repo_findings, sample_snippet, severity_summary, split_location, status_group,
     STATUS_GROUPS, finding_sort_key, severity_rank,
 )
@@ -173,7 +173,29 @@ SEVERITY_COLORS = {
     "Low": ("#54481A", "#FFE08A"),  # yellow
     "Informational": ("#1C2A44", "#B7C6DD"),  # blue-grey
 }
+# Closed findings (Verified, Merged, Disputed) are muted so open work stands out; their severity stays visible.
+CLOSED_ROW = ("#111D30", "#7F93AD")  # background, text
+CLOSED_DONE_STATUS = "#4ADE80"  # Verified / Merged in the status cell
 PREFERRED_WINDOW_SIZE = (1360, 920)
+
+
+def paint_finding_cell(item, finding, kind):
+    """Colour one table cell. Open findings use their severity colour across the row; closed ones are muted,
+    with the severity cell keeping its severity colour and the status cell green when fixed (kind: severity,
+    status or other)."""
+    colours = SEVERITY_COLORS.get(finding.severity)
+    if is_open(finding):
+        if colours:
+            item.setBackground(QColor(colours[0]))
+            item.setForeground(QColor(colours[1]))
+        return
+    item.setBackground(QColor(CLOSED_ROW[0]))
+    if kind == "severity" and colours:
+        item.setForeground(QColor(colours[1]))
+    elif kind == "status" and finding.status != "Disputed":
+        item.setForeground(QColor(CLOSED_DONE_STATUS))
+    else:
+        item.setForeground(QColor(CLOSED_ROW[1]))
 
 
 def default_window_size(screen_width, screen_height):
@@ -362,11 +384,21 @@ class SeverityTracker(QFrame):
             row.addWidget(count)
             box.addLayout(row)
             self.counts[name] = count
+        self.resolved = QLabel()
+        self.resolved.setObjectName("severityDetail")
+        self.resolved.setStyleSheet(f"color: {CLOSED_ROW[1]};")
+        self.resolved.setToolTip("Verified, merged or disputed findings, not counted above.")
+        self.resolved.hide()
+        box.addWidget(self.resolved)
         box.addStretch()
 
     def update_counts(self, findings):
+        """Counts the open findings per tier; closed ones (verified, merged, disputed) are summed below."""
         for name, label in self.counts.items():
-            label.setText(str(sum(f.severity == name for f in findings)))
+            label.setText(str(sum(f.severity == name and is_open(f) for f in findings)))
+        closed = sum(not is_open(f) for f in findings)
+        self.resolved.setText(f"{closed} resolved")
+        self.resolved.setVisible(bool(closed))
 
 HOME_QSS = """
 #homePage {
@@ -1181,19 +1213,18 @@ class FindingsPage(QWidget):
         for group in STATUS_GROUPS:
             self.chips[group].setText(f"{group} {sum(status_group(e[2].status) == group for e in matching)}")
         shown = [e for e in matching if self._status is None or status_group(e[2].status) == self._status]
-        field = self._sort_field or "severity"
-        shown.sort(key=lambda e: finding_sort_key(e[2], field, e[1]),
-                   reverse=self._sort_field is not None and self._sort_order == Qt.DescendingOrder)
+        if self._sort_field is None:  # default: open work first, then by severity
+            shown.sort(key=lambda e: (not is_open(e[2]), finding_sort_key(e[2], "severity", e[1])))
+        else:
+            shown.sort(key=lambda e: finding_sort_key(e[2], self._sort_field, e[1]),
+                       reverse=self._sort_order == Qt.DescendingOrder)
         self._shown = shown
 
         self.table.setRowCount(len(shown))
         for row, (_index, repo_name_, f) in enumerate(shown):
-            colours = SEVERITY_COLORS.get(f.severity)
             for col, value in enumerate([f.id, f.severity, f.title, repo_name_, f.location, f.status]):
                 item = QTableWidgetItem(value)
-                if colours:
-                    item.setBackground(QColor(colours[0]))
-                    item.setForeground(QColor(colours[1]))
+                paint_finding_cell(item, f, {1: "severity", 5: "status"}.get(col, "other"))
                 self.table.setItem(row, col, item)
         self.table.resizeRowsToContents()
         self.empty.setVisible(not shown)
@@ -2022,6 +2053,7 @@ class ScanPage(QWidget):
     finding_changed = pyqtSignal(str, object)  # repo, finding: a decision or status changed
     SIDE_WIDTH = 300
     SORT_FIELDS = ("id", "severity", "title", "location", "status")
+    CELL_KINDS = {1: "severity", 4: "status"}
 
     def __init__(self, sample_findings, sample_output):
         super().__init__()
@@ -2330,8 +2362,17 @@ class ScanPage(QWidget):
             return
         index = self._rows.index(finding)
         self.table.item(index, 4).setText(finding.status)
+        self._repaint_row(index, finding)
+        self.tracker.update_counts(self._findings)
         self._size_detail()
         self.finding_changed.emit(self._scan_repo, finding)
+
+    def _repaint_row(self, row, finding):
+        """Recolour a row after its status changed (open and closed findings look different)."""
+        for col in range(self.table.columnCount()):
+            item = self.table.item(row, col)
+            if item is not None:
+                paint_finding_cell(item, finding, self.CELL_KINDS.get(col, "other"))
 
     def _set_inputs_editable(self, editable):
         self.repo.setReadOnly(not editable)
@@ -2754,6 +2795,8 @@ class ScanPage(QWidget):
             item = self.table.item(row, 4)
             if item is not None:
                 item.setText(finding.status)
+                self._repaint_row(row, finding)
+        self.tracker.update_counts(self._findings)
         if self.panel is not None and self.panel.finding is finding:
             self.panel.refresh()
             self.panel.show_note(note)
@@ -2823,8 +2866,8 @@ class ScanPage(QWidget):
 
     def _sorted_findings(self):
         # A severity outside SEVERITY_ORDER sorts last instead of raising.
-        if self._sort_field is None:
-            return sorted(self._findings, key=lambda f: severity_rank(f.severity))
+        if self._sort_field is None:  # default: open work first, then by severity
+            return sorted(self._findings, key=lambda f: (not is_open(f), severity_rank(f.severity)))
         rows = sorted(self._findings, key=lambda f: finding_sort_key(f, self._sort_field))
         return rows[::-1] if self._sort_order == Qt.DescendingOrder else rows
 
@@ -2832,12 +2875,9 @@ class ScanPage(QWidget):
         self._rows = self._sorted_findings()
         self.table.setRowCount(len(self._rows))
         for row, f in enumerate(self._rows):
-            colours = SEVERITY_COLORS.get(f.severity)
             for col, value in enumerate([f.id, f.severity, f.title, f.location, f.status]):
                 item = QTableWidgetItem(value)
-                if colours:
-                    item.setBackground(QColor(colours[0]))
-                    item.setForeground(QColor(colours[1]))
+                paint_finding_cell(item, f, self.CELL_KINDS.get(col, "other"))
                 self.table.setItem(row, col, item)
         self.table.resizeRowsToContents()
 
