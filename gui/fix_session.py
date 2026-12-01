@@ -1,0 +1,388 @@
+"""The Fix session window: an interactive /vulnhunter-fix run without a terminal.
+
+Accept fix on a live finding opens this window. It starts gui/fix_worker.py (Claude Agent SDK) in the
+scanned repo and shows what the skill does in a log. The skill's questions appear as cards with its
+options, tools that are not auto-allowed ask Allow / Deny, and when the skill stops for a plain reply
+the reply box opens. The window never holds the API key: it is only in the worker's environment.
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+from PyQt5.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, QUrl, pyqtSignal
+from PyQt5.QtGui import QDesktopServices
+from PyQt5.QtWidgets import (
+    QButtonGroup, QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
+    QPushButton, QRadioButton, QScrollArea, QVBoxLayout, QWidget,
+)
+
+from gui.live_scan import QUIET_STDERR, find_program
+from gui.scan_runner import build_fix_prompt, fix_env
+
+WORKER = Path(__file__).resolve().parent / "fix_worker.py"
+FIX_SKILL_DIR = Path("~/.claude/skills/vulnhunter-fix").expanduser()
+PR_URL_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+OTHER = "Other…"
+STOP_GRACE_MS = 3000
+
+
+def fix_prerequisites():
+    """What is missing for a fix session, or "" when it can start."""
+    if not FIX_SKILL_DIR.is_dir():
+        return "The vulnhunter-fix skill is not installed. Run ./install.sh from the VulnHunter repo."
+    if find_program("gh") is None:
+        return "The GitHub CLI (gh) was not found. Install it and run gh auth login."
+    return ""
+
+
+def answer_value(option_labels, other_text, multi):
+    """The answer for one question: a label, a list of labels (multi-select) or the typed text."""
+    other_text = other_text.strip()
+    if multi:
+        return option_labels + ([other_text] if other_text else [])
+    return other_text or (option_labels[0] if option_labels else "")
+
+
+class QuestionCard(QFrame):
+    """The skill's AskUserQuestion: 1-4 questions with 2-4 options each, plus a typed answer."""
+    submitted = pyqtSignal(dict)  # {question text: answer}
+
+    def __init__(self, questions):
+        super().__init__()
+        self.setObjectName("card")
+        self._rows = []  # (question text, multi, [(label, button)], other line edit)
+        box = QVBoxLayout(self)
+        box.setContentsMargins(16, 14, 16, 14)
+        box.setSpacing(8)
+        for q in questions:
+            title = QLabel(f"{q.get('header', '')}: {q.get('question', '')}" if q.get("header")
+                           else q.get("question", ""))
+            title.setWordWrap(True)
+            title.setStyleSheet("font-weight: 600;")
+            box.addWidget(title)
+            multi = bool(q.get("multiSelect"))
+            group = None if multi else QButtonGroup(self)
+            buttons = []
+            for option in q.get("options", []):
+                label = option.get("label", "")
+                button = QCheckBox(label) if multi else QRadioButton(label)
+                button.setToolTip(option.get("description", ""))
+                if group is not None:
+                    group.addButton(button)
+                box.addWidget(button)
+                if option.get("description"):
+                    detail = QLabel(option["description"])
+                    detail.setObjectName("muted")
+                    detail.setWordWrap(True)
+                    detail.setContentsMargins(26, 0, 0, 4)
+                    box.addWidget(detail)
+                buttons.append((label, button))
+            other = QLineEdit()
+            other.setPlaceholderText(f"{OTHER} type your own answer")
+            box.addWidget(other)
+            self._rows.append((q.get("question", ""), multi, buttons, other))
+        self.submit_btn = QPushButton("Send answer")
+        self.submit_btn.setObjectName("primary")
+        self.submit_btn.clicked.connect(self._submit)
+        box.addWidget(self.submit_btn, 0, Qt.AlignRight)
+
+    def answers(self):
+        return {question: answer_value([label for label, b in buttons if b.isChecked()], other.text(), multi)
+                for question, multi, buttons, other in self._rows}
+
+    def _submit(self):
+        answers = self.answers()
+        if any(value in ("", []) for value in answers.values()):
+            QMessageBox.information(self, "Answer needed", "Pick an option or type an answer for every question.")
+            return
+        self.submit_btn.setEnabled(False)
+        self.submitted.emit(answers)
+
+
+class PermissionCard(QFrame):
+    """A tool the session does not auto-allow: show what it wants to do, then Allow or Deny."""
+    decided = pyqtSignal(bool)
+
+    def __init__(self, tool, details):
+        super().__init__()
+        self.setObjectName("card")
+        box = QVBoxLayout(self)
+        box.setContentsMargins(16, 14, 16, 14)
+        title = QLabel(f"The fix session wants to use {tool}. Allow it?")
+        title.setStyleSheet("font-weight: 600;")
+        box.addWidget(title)
+        view = QPlainTextEdit(details)
+        view.setReadOnly(True)
+        view.setMaximumHeight(160)
+        view.setStyleSheet("font-family: Consolas, 'Courier New', monospace;")
+        box.addWidget(view)
+        row = QHBoxLayout()
+        row.addStretch()
+        self.deny_btn = QPushButton("Deny")
+        self.allow_btn = QPushButton("Allow")
+        self.allow_btn.setObjectName("primary")
+        for btn, allow in ((self.deny_btn, False), (self.allow_btn, True)):
+            btn.clicked.connect(lambda _=False, a=allow: self._decide(a))
+            row.addWidget(btn)
+        box.addLayout(row)
+
+    def _decide(self, allow):
+        self.allow_btn.setEnabled(False)
+        self.deny_btn.setEnabled(False)
+        self.decided.emit(allow)
+
+
+class FixSession(QDialog):
+    """One /vulnhunter-fix session for one finding. Signals: line(text), ended(PR URL or "")."""
+    line = pyqtSignal(str)
+    ended = pyqtSignal(str)
+
+    def __init__(self, parent, repo, results_dir, finding_id, provider, connection, worker=WORKER):
+        super().__init__(parent)
+        self.setWindowTitle(f"Fix {finding_id}")
+        self.setWindowModality(Qt.NonModal)
+        self.resize(980, 760)
+        self.repo, self.results_dir, self.finding_id = str(repo), str(results_dir), finding_id
+        self.provider, self.connection, self.worker = provider, dict(connection), str(worker)
+        self.process = None
+        self.pr_url = ""
+        self._buffer = b""
+        self._card = None
+        self._finished = False
+        self._stopping = False
+
+        heading = QLabel(f"Fixing {finding_id} with /vulnhunter-fix")
+        heading.setStyleSheet("font-size: 22px; font-weight: 600;")
+        where = QLabel(f"{self.repo}   (in-place: writes tests, changes code, opens a pull request)")
+        where.setObjectName("muted")
+        where.setWordWrap(True)
+        self.status = QLabel("Starting...")
+        self.status.setObjectName("muted")
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setStyleSheet("font-family: Consolas, 'Courier New', monospace; font-size: 14px;")
+
+        self.card_host = QWidget()
+        self.card_box = QVBoxLayout(self.card_host)
+        self.card_box.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(self.card_host)
+        scroll.setMaximumHeight(340)
+        self.card_scroll = scroll
+        scroll.hide()
+
+        self.reply = QLineEdit()
+        self.reply.setPlaceholderText("Reply to the fix session (it is waiting for you)")
+        self.reply.returnPressed.connect(self._send_reply)
+        self.send_btn = QPushButton("Send")
+        self.send_btn.setObjectName("primary")
+        self.send_btn.clicked.connect(self._send_reply)
+        self.end_btn = QPushButton("End session")
+        self.end_btn.setToolTip("Tell the fix session you are done.")
+        self.end_btn.clicked.connect(self._end_session)
+        reply_row = QHBoxLayout()
+        reply_row.addWidget(self.reply, 1)
+        reply_row.addWidget(self.send_btn)
+        reply_row.addWidget(self.end_btn)
+        self._set_waiting(False)
+
+        self.pr_btn = QPushButton("Open pull request ↗")
+        self.pr_btn.setObjectName("link")
+        self.pr_btn.setCursor(Qt.PointingHandCursor)
+        self.pr_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.pr_url)))
+        self.pr_btn.hide()
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.clicked.connect(self.stop)
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.status, 1)
+        bottom.addWidget(self.pr_btn)
+        bottom.addWidget(self.stop_btn)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(10)
+        layout.addWidget(heading)
+        layout.addWidget(where)
+        layout.addWidget(self.log, 1)
+        layout.addWidget(scroll)
+        layout.addLayout(reply_row)
+        layout.addLayout(bottom)
+
+    # ---- start / stop
+    def start(self):
+        """Start the worker. Returns an error message, or "" when it started."""
+        try:
+            env = fix_env(self.provider, self.connection.get("api_key", ""), self.connection.get("model_id", ""),
+                          self.connection.get("base_url", ""), self.results_dir)
+        except ValueError as e:
+            return str(e)
+        claude = find_program("claude", env.get("PATH"))
+        model = self.connection.get("model_id", "") if self.provider == "claude" else "opus"
+        config = {"repo": self.repo, "prompt": build_fix_prompt(self.results_dir, self.finding_id),
+                  "model": model or "opus", "cli": claude or ""}
+        process = QProcess(self)
+        process.setWorkingDirectory(self.repo)
+        qenv = QProcessEnvironment()
+        for name, value in env.items():
+            qenv.insert(name, value)
+        process.setProcessEnvironment(qenv)
+        process.readyReadStandardOutput.connect(self._read_stdout)
+        process.readyReadStandardError.connect(self._read_stderr)
+        process.finished.connect(self._on_exit)
+        self.process = process
+        process.start(sys.executable, [self.worker, json.dumps(config)])
+        if not process.waitForStarted(5000):
+            return "Could not start the fix session."
+        self._log(f"Fix session for {self.finding_id} ({self.provider}). Every command it runs is shown here.")
+        self.status.setText("Working...")
+        return ""
+
+    def is_running(self):
+        return self.process is not None and self.process.state() != QProcess.NotRunning
+
+    def stop(self):
+        if not self.is_running():
+            self.close()
+            return
+        if QMessageBox.question(self, "Stop fix session", "Stop the fix session? Work in progress may be left "
+                                "half done in the repo's .vulnhunter-fix folder.",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self._stopping = True
+        process = self.process
+        process.terminate()
+        QTimer.singleShot(STOP_GRACE_MS, lambda: process.state() != QProcess.NotRunning and process.kill())
+
+    def closeEvent(self, event):
+        if self.is_running():
+            self.stop()
+            if not self._stopping:
+                event.ignore()
+                return
+        super().closeEvent(event)
+
+    # ---- worker output
+    def _read_stdout(self):
+        self._buffer += bytes(self.process.readAllStandardOutput())
+        *complete, self._buffer = self._buffer.split(b"\n")
+        for raw in complete:
+            self._handle(raw.decode("utf-8", errors="replace").strip())
+
+    def _read_stderr(self):
+        text = bytes(self.process.readAllStandardError()).decode("utf-8", errors="replace")
+        for text_line in text.splitlines():
+            if text_line.strip() and not any(quiet in text_line for quiet in QUIET_STDERR):
+                self._log(text_line.rstrip())
+
+    def _handle(self, text):
+        if not text:
+            return
+        try:
+            event = json.loads(text)
+        except ValueError:
+            self._log(text)
+            return
+        kind = event.get("type")
+        if kind == "line":
+            self._log(event.get("text", ""))
+        elif kind == "ask":
+            self._show_card(QuestionCard(event.get("questions", [])), "The fix session has a question.")
+            self._card.submitted.connect(lambda answers, i=event.get("id"): self._answer(i, answers))
+        elif kind == "permission":
+            self._show_card(PermissionCard(event.get("tool", "?"), event.get("input", "")),
+                            "The fix session is asking for permission.")
+            self._card.decided.connect(lambda allow, i=event.get("id"): self._permit(i, allow))
+        elif kind == "waiting":
+            self._set_waiting(True)
+            self.status.setText("Waiting for your reply. Type below, or End session if it is done.")
+        elif kind == "done":
+            self._finish(bool(event.get("ok")), event.get("message", ""))
+
+    def _log(self, text):
+        self.log.appendPlainText(text)
+        self.line.emit(text)
+        match = PR_URL_RE.search(text)
+        if match:
+            self.pr_url = match.group(0)
+            self.pr_btn.show()
+
+    # ---- answers back to the worker
+    def _send(self, **message):
+        if self.is_running():
+            self.process.write((json.dumps(message) + "\n").encode("utf-8"))
+
+    def _show_card(self, card, status):
+        self._clear_card()
+        self._card = card
+        self.card_box.addWidget(card)
+        self.card_scroll.show()
+        self.status.setText(status)
+        self.raise_()
+        self.activateWindow()
+
+    def _clear_card(self):
+        if self._card is not None:
+            self._card.setParent(None)
+            self._card.deleteLater()
+            self._card = None
+        self.card_scroll.hide()
+
+    def _answer(self, request_id, answers):
+        self._log("Answer: " + "; ".join(f"{q} -> {a}" for q, a in answers.items()))
+        self._send(type="answer", id=request_id, answers=answers)
+        self._clear_card()
+        self.status.setText("Working...")
+
+    def _permit(self, request_id, allow):
+        self._log("Allowed." if allow else "Denied.")
+        self._send(type="permission", id=request_id, allow=allow,
+                   message="" if allow else "The user denied this action.")
+        self._clear_card()
+        self.status.setText("Working...")
+
+    def _set_waiting(self, waiting):
+        for widget in (self.reply, self.send_btn, self.end_btn):
+            widget.setEnabled(waiting)
+        if waiting:
+            self.reply.setFocus()
+
+    def _send_reply(self):
+        text = self.reply.text().strip()
+        if not text or not self.reply.isEnabled():
+            return
+        self.reply.clear()
+        self._set_waiting(False)
+        self._send(type="reply", text=text)
+        self.status.setText("Working...")
+
+    def _end_session(self):
+        self._set_waiting(False)
+        self._send(type="end")
+        self.status.setText("Ending the session...")
+
+    # ---- end
+    def _on_exit(self, code, _status):
+        self._read_stdout()
+        if self._buffer.strip():
+            self._handle(self._buffer.decode("utf-8", errors="replace").strip())
+            self._buffer = b""
+        self._read_stderr()
+        if not self._finished:
+            self._finish(False, "Stopped." if self._stopping else f"The fix session exited (code {code}).")
+
+    def _finish(self, ok, message):
+        if self._finished:
+            return
+        self._finished = True
+        self._clear_card()
+        self._set_waiting(False)
+        self.stop_btn.setText("Close")
+        note = message or ("Session ended." if ok else "The fix session failed.")
+        if self.pr_url:
+            note += "  Check out the pull request in the repo (gh pr checkout), then click Verify."
+        self.status.setText(note)
+        self._log(note)
+        self.ended.emit(self.pr_url)

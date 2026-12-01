@@ -41,7 +41,8 @@ from gui.data.mock_data import (
     STATUS_GROUPS, finding_sort_key, severity_rank,
 )
 from gui.api_conn_page import ApiConnectorPage
-from gui.live_scan import LiveScan, open_fix_terminal, prior_results
+from gui.fix_session import FixSession, fix_prerequisites
+from gui.live_scan import LiveScan, prior_results
 from gui.results_parser import code_snippet, finding_issue, to_record
 from gui.scan_runner import is_repo_url, scan_metadata
 
@@ -1689,7 +1690,7 @@ class FindingPanel(QFrame):
     """
     changed = pyqtSignal()  # the finding's status or decision changed
     verify_requested = pyqtSignal(object)  # a live finding: run the real verify on it
-    fix_requested = pyqtSignal(object)  # a live finding: open a /vulnhunter-fix session for it
+    fix_requested = pyqtSignal(object)  # a live finding: open a Fix session for it
     resized = pyqtSignal()  # the panel's height changed (a form opened, a note appeared)
     FIX_ACCEPTED_NOTE = ("Fix accepted (sample). A real run would write tests and open a pull request. "
                          "Nothing was changed.")
@@ -1849,9 +1850,9 @@ class FindingPanel(QFrame):
             self.cwe_link.setText(f"{finding.cwe} {name} ↗" if name else f"{finding.cwe} ↗")
             self.cwe_link.setToolTip(url)
         status = finding.status
-        if finding.details:  # live: opens an interactive /vulnhunter-fix session in a terminal
+        if finding.details:  # live: opens a Fix session window running /vulnhunter-fix
             self.accept_btn.setEnabled(status not in ("Verified", "Disputed"))
-            self.accept_btn.setToolTip("Open a terminal that fixes this finding with /vulnhunter-fix (in-place: "
+            self.accept_btn.setToolTip("Fix this finding with /vulnhunter-fix in a Fix session window (in-place: "
                                        "writes tests, changes code, opens a pull request). Trusted repos only.")
         else:
             self.accept_btn.setEnabled(status not in ("Fix accepted", "Verified", "Merged", "Disputed"))
@@ -2461,18 +2462,35 @@ class ScanPage(QWidget):
             self.panel.show_note("In-place fixing needs the repo on GitHub: add an origin remote you can push to "
                                  "(for example: gh repo create --private --source . --push).")
             return
+        missing = fix_prerequisites()
+        if missing:
+            self.panel.show_note(missing)
+            return
         if QMessageBox.question(
                 self, "Fix with /vulnhunter-fix",
-                f"This opens a terminal running /vulnhunter-fix in {repo}.\n\nIt asks you questions there, "
-                "writes tests, changes code, runs the tests and opens a pull request. Only do this for code "
-                "you trust. Continue?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                f"This runs /vulnhunter-fix in {repo}.\n\nIt asks you questions in a Fix session window, "
+                "writes tests, changes code, runs commands (all shown in the log) and opens a pull request. "
+                "Only do this for code you trust. Continue?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         provider = "deepseek" if self._live_model == "DeepSeek" else "claude"
-        conn = self._connection_for(provider)
-        error = open_fix_terminal(str(repo), str(results), finding.id, provider,
-                                  conn.get("model_id", ""), conn.get("base_url", ""))
-        self.panel.show_note(error or "Fix session opened in a terminal. Answer its questions there; "
-                                      "when it is done, click Verify.")
+        session = FixSession(self.window(), repo, results, finding.id, provider, self._connection_for(provider))
+        session.line.connect(lambda text: self.output.appendPlainText(f"[fix] {text}"))
+        session.ended.connect(lambda pr, f=finding: self._on_fix_ended(f, pr))
+        error = session.start()
+        if error:
+            self.panel.show_note(error)
+            session.deleteLater()
+            return
+        self._show_log()
+        session.show()
+        self.panel.show_note("Fix session running in its own window. When it is done, check out the pull "
+                             "request and click Verify.")
+
+    def _on_fix_ended(self, finding, pr_url):
+        if self.panel is not None and self.panel.finding is finding:
+            self.panel.show_note(f"Fix session ended. Pull request: {pr_url}. Check it out (gh pr checkout), "
+                                 "then click Verify." if pr_url else "Fix session ended without a pull request.")
 
     def _on_verified(self, verdicts):
         self._close_progress()

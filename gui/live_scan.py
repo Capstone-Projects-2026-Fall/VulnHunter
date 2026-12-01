@@ -8,7 +8,6 @@ The API key goes only into the child's environment and is never logged.
 import json
 import os
 import shutil
-import sys
 import time
 from pathlib import Path
 
@@ -17,7 +16,7 @@ from PyQt5.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, pyqtSig
 from gui.results_parser import parse_report
 from gui.scan_runner import (
     SCANS_DIR, VERIFY_TOOLS, build_command, build_env, build_prompt, build_verify_prompt, clone_command,
-    clone_dest, fix_launcher, is_repo_url, prepare_results_dir, prepare_verify_dir, read_verdicts, scan_metadata,
+    clone_dest, is_repo_url, prepare_results_dir, prepare_verify_dir, read_verdicts, scan_metadata,
 )
 
 # Where the claude CLI usually lives when the app was started without a shell PATH (e.g. from Finder).
@@ -35,38 +34,6 @@ STOP_GRACE_MS = 3000
 
 # Expected stderr lines that only confuse: a DeepSeek key replaces the claude.ai login.
 QUIET_STDERR = ("claude.ai connectors are disabled",)
-
-
-VULNHUNT_SH = Path(__file__).resolve().parent.parent / "vulnhunt.sh"
-FIX_SKILL_DIR = Path("~/.claude/skills/vulnhunter-fix").expanduser()
-
-
-def open_fix_terminal(repo, results_dir, finding_id, provider, model="", base_url=""):
-    """Open a terminal with an interactive /vulnhunter-fix session. Returns an error message or ""."""
-    windows = sys.platform == "win32"
-    if not windows and sys.platform != "darwin":
-        return "Opening a terminal is only supported on macOS and Windows."
-    if not FIX_SKILL_DIR.is_dir():
-        return "The vulnhunter-fix skill is not installed. Run ./install.sh from the VulnHunter repo."
-    if find_program("gh") is None:
-        return "The GitHub CLI (gh) was not found. Install it and run gh auth login."
-    if not windows and not VULNHUNT_SH.is_file():
-        return f"vulnhunt.sh was not found at {VULNHUNT_SH}."
-    name, text = fix_launcher(repo, results_dir, finding_id, provider, VULNHUNT_SH, model, base_url, windows)
-    folder = Path(SCANS_DIR) / "launchers"
-    try:
-        folder.mkdir(parents=True, exist_ok=True)
-        script = folder / f"{finding_id}-{Path(results_dir).name}-{name}"
-        script.write_text(text, newline="")
-        script.chmod(0o700)
-    except OSError as e:
-        return f"Could not write the launcher: {e}"
-    if windows:
-        started = QProcess.startDetached("cmd", ["/c", "start", "VulnHunter fix", "cmd", "/k", str(script)])
-    else:
-        started = QProcess.startDetached("open", ["-a", "Terminal", str(script)])
-    ok = started[0] if isinstance(started, tuple) else started
-    return "" if ok else "Could not open a terminal."
 
 
 def prior_results(folder):

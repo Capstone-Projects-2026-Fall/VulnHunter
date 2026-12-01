@@ -145,21 +145,21 @@ def test_verify_prompt_and_verdicts(tmp_path):
     assert "Edit" in argv[argv.index("--allowedTools") + 1] and "Bash" in argv[argv.index("--disallowedTools") + 1]
 
 
-def test_fix_launcher_holds_no_key():
-    name, text = scan_runner.fix_launcher("/w/toy app", "/w/toy app/r_VULNHUNT_RESULTS_1", "VULN-001", "deepseek",
-                                          "/v/vulnhunt.sh", model="deepseek-x")
-    assert name == "vulnhunter-fix.command"
-    assert "cd '/w/toy app' || exit 1" in text
-    assert "export RESULTS_PATH='/w/toy app/r_VULNHUNT_RESULTS_1'" in text
-    assert "export DEEPSEEK_PRO_MODEL=deepseek-x" in text
-    assert text.splitlines()[-1].startswith("exec bash /v/vulnhunt.sh deepseek '/vulnhunter-fix ")
-    assert "Start with VULN-001." in text
-    name, text = scan_runner.fix_launcher(r"C:\w\toy", r"C:\w\toy\r_VULNHUNT_RESULTS_1", "VULN-002", "deepseek",
-                                          "unused", windows=True)
-    assert name == "vulnhunter-fix.cmd"
-    assert 'set "ANTHROPIC_AUTH_TOKEN=%DEEPSEEK_API_KEY%"' in text and 'set "ANTHROPIC_API_KEY="' in text
-    assert text.rstrip().splitlines()[-1].startswith('claude --model opus "/vulnhunter-fix ')
-    assert KEY not in text
+def test_fix_env_removes_the_keys_the_fix_skill_rejects():
+    base = {"DEEPSEEK_API_KEY": "shell", "ANTHROPIC_API_KEY": "claude", "PATH": "/bin"}
+    env = scan_runner.fix_env("deepseek", KEY, results_dir="/r/x_VULNHUNT_RESULTS_1", base_env=base)
+    assert "DEEPSEEK_API_KEY" not in env and "ANTHROPIC_API_KEY" not in env
+    assert (env["ANTHROPIC_AUTH_TOKEN"], env["RESULTS_PATH"]) == (KEY, "/r/x_VULNHUNT_RESULTS_1")
+    env = scan_runner.fix_env("claude", KEY, results_dir="/r/x", base_env=base)
+    assert "ANTHROPIC_API_KEY" not in env and "ANTHROPIC_AUTH_TOKEN" not in env  # uses the claude login
+
+
+def test_answer_values():
+    from gui.fix_session import answer_value
+    assert answer_value(["Approve"], "", multi=False) == "Approve"
+    assert answer_value([], "only VULN-001 please", multi=False) == "only VULN-001 please"
+    assert answer_value(["A", "B"], "", multi=True) == ["A", "B"]
+    assert answer_value(["A"], "also C", multi=True) == ["A", "also C"]
 
 
 def test_command_is_read_only_and_never_holds_the_key():
@@ -408,7 +408,24 @@ def test_accept_fix_on_a_live_finding(qapp, fake_claude, target, tmp_path, monke
     finding = next(f for f in page._rows if f.id == "VULN-001")
     page._expand(page._rows.index(finding))
     opened = []
-    monkeypatch.setattr(gui, "open_fix_terminal", lambda *args: opened.append(args) or "")
+
+    class FakeSession:
+        def __init__(self, parent, repo, results, finding_id, provider, connection):
+            opened.append((str(repo), str(results), finding_id, provider))
+            self.line, self.ended = FakeSignal(), FakeSignal()
+
+        def start(self):
+            return ""
+
+        def show(self):
+            pass
+
+    class FakeSignal:
+        def connect(self, slot):
+            pass
+
+    monkeypatch.setattr(gui, "FixSession", FakeSession)
+    monkeypatch.setattr(gui, "fix_prerequisites", lambda: "")
     monkeypatch.setattr(gui.QMessageBox, "question", lambda *a, **k: gui.QMessageBox.Yes)
 
     page.panel.accept_btn.click()  # not a git repo with a GitHub origin
@@ -416,9 +433,50 @@ def test_accept_fix_on_a_live_finding(qapp, fake_claude, target, tmp_path, monke
 
     monkeypatch.setattr(gui, "scan_metadata", lambda repo: ("main [abc1234]", "https://github.com/me/toy-app"))
     page.panel.accept_btn.click()
-    assert opened and opened[0][:4] == (str(target), page._results_dir, "VULN-001", "deepseek")
-    assert "Fix session opened" in page.panel.action_note.text()
+    assert opened == [(str(target), page._results_dir, "VULN-001", "deepseek")]
+    assert "Fix session running" in page.panel.action_note.text()
     assert finding.status == "Open"  # nothing is claimed until Verify says so
+
+
+def pump(qapp, done, timeout=15):
+    deadline = time.monotonic() + timeout
+    while not done() and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    return done()
+
+
+def test_fix_session_window(qapp, target, monkeypatch):
+    from gui.fix_session import FixSession, PermissionCard, QuestionCard
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "shell-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a-claude-key")
+    monkeypatch.setenv("FAKE_EXPECT_KEY", KEY)
+    results = scan_runner.prepare_results_dir(target)
+    session = FixSession(None, target, results, "VULN-001", "deepseek", {"api_key": KEY},
+                         worker=FIXTURES / "fake_fix_worker.py")
+    lines, ended = [], []
+    session.line.connect(lines.append)
+    session.ended.connect(ended.append)
+    assert session.start() == ""
+
+    assert pump(qapp, lambda: isinstance(session._card, QuestionCard)), lines
+    session._card._rows[0][2][0][1].setChecked(True)  # "Approve"
+    session._card.submit_btn.click()
+    assert pump(qapp, lambda: isinstance(session._card, PermissionCard)), lines
+    session._card.allow_btn.click()
+    assert pump(qapp, lambda: session.reply.isEnabled()), lines
+    session.reply.setText("continue anyway")
+    session.send_btn.click()
+    assert pump(qapp, lambda: session.pr_url and session.reply.isEnabled()), lines
+    session.end_btn.click()
+    assert pump(qapp, lambda: ended), lines
+
+    assert "env ok: True" in lines
+    assert any(line.startswith("prompt: /vulnhunter-fix ") and "Start with VULN-001." in line for line in lines)
+    assert 'got answer: {"Proceed to Phase 2?": "Approve"}' in lines
+    assert "got permission: True" in lines and "got reply: continue anyway" in lines
+    assert ended == ["https://github.com/me/toy-app/pull/7"] and session.pr_btn.isVisibleTo(session)
+    assert session.stop_btn.text() == "Close" and not any(KEY in line for line in lines)
 
 
 def test_connected_settings_are_used_for_that_provider_only(qapp, tmp_path):
