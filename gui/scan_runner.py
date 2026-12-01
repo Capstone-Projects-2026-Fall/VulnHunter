@@ -160,4 +160,7 @@ def build_command(prompt):
         "--output-format", "stream-json", "--verbose",
         "--permission-mode", "acceptEdits",
         "--allowedTools", ",".join(ALLOWED_TOOLS),
+        # --allowedTools only pre-approves; some read-only shell commands still run without it.
+        # Deny Bash outright so a read-only scan never executes anything.
+        "--disallowedTools", "Bash",
     ]

@@ -121,6 +121,7 @@ def test_command_is_read_only_and_never_holds_the_key():
     assert argv[:3] == ["claude", "-p", "PROMPT"]
     tools = argv[argv.index("--allowedTools") + 1].split(",")
     assert "Bash" not in tools
+    assert "Bash" in argv[argv.index("--disallowedTools") + 1].split(",")
     assert not any(KEY in a for a in argv)
 
 
@@ -164,6 +165,9 @@ def test_events_become_log_lines_and_phases(tmp_path):
     lines, _ = describe_event({"type": "user", "message": {"content": [
         {"type": "tool_result", "is_error": True, "content": "Permission denied\nmore"}]}}, tmp_path)
     assert lines == ["  ! Permission denied"]
+    assert describe_event({"type": "result", "subtype": "success", "is_error": False}, tmp_path) == ([], [])
+    assert describe_event({"type": "result", "subtype": "error_max_turns", "is_error": True}, tmp_path)[0] == [
+        "A turn ended with an error: error_max_turns"]
     assert phase_of_path("skills/vulnhunt/phases/phase2_hunt.md") == 1
     assert phase_of_path("r/poc/VULN-001.md", 1) == 2
     assert phase_of_path("r/README.md") == 3
@@ -190,7 +194,11 @@ def test_live_scan_end_to_end(qapp, fake_claude, target):
     assert all(json.loads(checks[len("checks "):]).values()), checks
     assert not any(KEY in line for line in result["lines"])
     assert [f.id for f in result["report"].findings] == ["VULN-001", "VULN-002", "VULN-003"]
-    assert (result["tokens"], result["duration"]) == ("1.75M", "19 min")
+    assert result["tokens"] == "2M"  # 1.75M + 0.25M across two turns
+    assert result["duration"].endswith((" s", " min"))
+    assert result["lines"].count("Started: model fake-model") == 1
+    assert result["lines"].count("Scan finished.") == 1
+    assert not any("connectors are disabled" in line for line in result["lines"])
     assert phases == [1, 3]
 
 

@@ -32,6 +32,9 @@ _PHASE_MARKERS = [
 
 STOP_GRACE_MS = 3000
 
+# Expected stderr lines that only confuse: a DeepSeek key replaces the claude.ai login.
+QUIET_STDERR = ("claude.ai connectors are disabled",)
+
 
 def prior_results(folder):
     """Results folders an earlier scan left in this folder. A new scan could read them, so ask first."""
@@ -111,10 +114,9 @@ def describe_event(event, root):
                 first = (str(content or "").strip().splitlines() or ["tool error"])[0]
                 lines.append(f"  ! {first[:200]}")
     elif kind == "result":
+        # One per turn: background agents finishing start new turns. "Scan finished." is logged once, at exit.
         if event.get("is_error") or event.get("subtype") != "success":
-            lines.append(f"Scan ended with an error: {event.get('subtype', 'error')}")
-        else:
-            lines.append("Scan finished.")
+            lines.append(f"A turn ended with an error: {event.get('subtype', 'error')}")
     return lines, paths
 
 
@@ -136,8 +138,8 @@ class LiveScan(QObject):
         self._phase = 0
         self._stopping = False
         self._done = False
-        self._tokens = "n/a"
-        self._duration = "n/a"
+        self._token_total = 0
+        self._seen_init = False
         self._started = 0.0
 
     def is_running(self):
@@ -207,6 +209,7 @@ class LiveScan(QObject):
         self._buffer = b""
         self.process = process
         process.start(program, args)
+        process.closeWriteChannel()
 
     # ---- output
     def _read_stdout(self):
@@ -218,7 +221,7 @@ class LiveScan(QObject):
     def _read_stderr(self):
         text = bytes(self.process.readAllStandardError()).decode("utf-8", errors="replace")
         for text_line in text.splitlines():
-            if text_line.strip():
+            if text_line.strip() and not any(quiet in text_line for quiet in QUIET_STDERR):
                 self.line.emit(text_line.rstrip())
 
     def _handle_line(self, text):
@@ -231,6 +234,10 @@ class LiveScan(QObject):
             return
         if not isinstance(event, dict):
             return
+        if event.get("type") == "system" and event.get("subtype") == "init":
+            if self._seen_init:  # every turn re-announces the model
+                return
+            self._seen_init = True
         lines, paths = describe_event(event, self.target or Path("."))
         for entry in lines:
             self.line.emit(entry)
@@ -240,10 +247,7 @@ class LiveScan(QObject):
             usage = event.get("usage") or {}
             total = sum(int(usage.get(k) or 0) for k in (
                 "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-            if total:
-                self._tokens = short_number(total)
-            if event.get("duration_ms"):
-                self._duration = short_duration(int(event["duration_ms"]))
+            self._token_total += total  # each turn reports its own usage
 
     def _set_phase(self, phase):
         if phase != self._phase:
@@ -256,6 +260,8 @@ class LiveScan(QObject):
             self._fail("Could not start the scan process.")
 
     def _on_exit(self, on_exit, code):
+        self._read_stdout()  # anything not read before the exit
+        self._read_stderr()
         if self._buffer.strip():
             self._handle_line(self._buffer.decode("utf-8", errors="replace").strip())
             self._buffer = b""
@@ -265,13 +271,14 @@ class LiveScan(QObject):
     def _after_claude(self, code):
         if self._stopping:
             return self._fail("Scan stopped.")
-        if self._duration == "n/a" and self._started:
-            self._duration = short_duration(int((time.monotonic() - self._started) * 1000))
+        tokens = short_number(self._token_total) if self._token_total else "n/a"
+        duration = short_duration(int((time.monotonic() - self._started) * 1000)) if self._started else "n/a"
         report = parse_report(self.results_dir)
         if not report.complete and code != 0:
             return self._fail(f"The scan exited with code {code}. {report.note}")
+        self.line.emit("Scan finished.")
         self._done = True
-        self.finished.emit(report, self._tokens, self._duration)
+        self.finished.emit(report, tokens, duration)
 
     def _fail(self, message):
         if self._done:
