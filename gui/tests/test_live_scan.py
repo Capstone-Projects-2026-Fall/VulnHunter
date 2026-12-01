@@ -678,6 +678,51 @@ def test_link_pull_request(qapp, fake_claude, fake_gh, target, tmp_path, monkeyp
     assert "Pull request #7 fixes VULN-001, VULN-002. Still to verify" in page.pr_banner.rows[PR]["label"].text()
 
 
+def test_sample_tag_hides_while_a_live_scan_is_shown(qapp, fake_claude, target, tmp_path, monkeypatch):
+    window, page = run_live_scan(qapp, tmp_path, target, monkeypatch)
+    assert window.sample_tag.isHidden()
+    window.show_home()
+    assert not window.sample_tag.isHidden()
+    window.new_scan()  # a blank scan page is not a live scan
+    assert not window.sample_tag.isHidden()
+    window.open_record(0)  # the saved live scan
+    assert window.sample_tag.isHidden()
+
+
+def test_fix_session_log_stays_in_its_window(qapp, fake_claude, target, tmp_path, monkeypatch):
+    import gui.main_gui as gui
+    window, page = run_live_scan(qapp, tmp_path, target, monkeypatch)
+    finding = next(f for f in page._rows if f.id == "VULN-001")
+    page._expand(page._rows.index(finding))
+    connected = []
+
+    class FakeSignal:
+        def __init__(self, name):
+            self.name = name
+
+        def connect(self, slot):
+            connected.append(self.name)
+
+    class FakeSession:
+        def __init__(self, *args):
+            self.line, self.selected, self.ended = FakeSignal("line"), FakeSignal("selected"), FakeSignal("ended")
+
+        def start(self):
+            return ""
+
+        def show(self):
+            pass
+
+    monkeypatch.setattr(gui, "FixSession", FakeSession)
+    monkeypatch.setattr(gui, "fix_prerequisites", lambda: "")
+    monkeypatch.setattr(gui, "scan_metadata", lambda repo: ("main [abc1234]", "https://github.com/me/toy-app"))
+    monkeypatch.setattr(gui.QMessageBox, "question", lambda *a, **k: gui.QMessageBox.Yes)
+    log_before = page.output.toPlainText()
+    page.panel.accept_btn.click()
+    assert connected == ["selected", "ended"]  # the fix log is not copied to the Scan log
+    assert page.output.toPlainText() == log_before
+
+
 def test_connected_settings_are_used_for_that_provider_only(qapp, tmp_path):
     import gui.main_gui as gui
     window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))

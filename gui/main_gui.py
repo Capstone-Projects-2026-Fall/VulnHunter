@@ -2051,6 +2051,7 @@ class ScanPage(QWidget):
     repo_chart_requested = pyqtSignal(str)  # the small burndown was clicked: show the big one for this repo
     back_requested = pyqtSignal()
     finding_changed = pyqtSignal(str, object)  # repo, finding: a decision or status changed
+    live_view_changed = pyqtSignal(bool)  # the page started or stopped showing a real (live) scan
     SIDE_WIDTH = 300
     SORT_FIELDS = ("id", "severity", "title", "location", "status")
     CELL_KINDS = {1: "severity", 4: "status"}
@@ -2498,6 +2499,7 @@ class ScanPage(QWidget):
         live.finished.connect(self._on_live_finished)
         live.failed.connect(self._on_live_failed)
         self._live = live
+        self.live_view_changed.emit(True)
         self._open_progress()
         self.progress.set_live(self._confirm_stop)
         self.phrase_timer.start(self.PHRASE_INTERVAL_MS)
@@ -2557,7 +2559,12 @@ class ScanPage(QWidget):
     def _pr_findings(self, url):
         return [f for f in self._findings if f.details.get("pr_url") == url and f.status == "PR open"]
 
+    def showing_live(self):
+        """True while the page shows a live scan's results, or a live scan is running."""
+        return bool(self._results_dir) or (self._live is not None and not self.demo.isChecked())
+
     def _refresh_pr_banner(self):
+        self.live_view_changed.emit(self.showing_live())
         repo = self._repo_dir()
         self.link_pr_btn.setVisible(repo is not None)
         prs = {}
@@ -2725,7 +2732,6 @@ class ScanPage(QWidget):
         provider = "deepseek" if self._live_model == "DeepSeek" else "claude"
         session = FixSession(self.window(), repo, results, finding.id, provider, self._connection_for(provider))
         ctx = self._fix_context(finding)
-        session.line.connect(lambda text: self.output.appendPlainText(f"[fix] {text}"))
         session.selected.connect(lambda ids, c=ctx: self._on_fix_selected(c, ids))
         session.ended.connect(lambda pr, ids, c=ctx: self._on_fix_ended(c, pr, ids))
         error = session.start()
@@ -2734,7 +2740,6 @@ class ScanPage(QWidget):
             session.deleteLater()
             return
         self._fix_sessions[ctx["repo"]] = session
-        self._show_log()
         session.show()
         self.panel.show_note("Fix session running in its own window. The findings you pick there show as Fixing.")
 
@@ -2806,6 +2811,7 @@ class ScanPage(QWidget):
     def _on_live_failed(self, message):
         self._close_progress()
         self._live = None
+        self.live_view_changed.emit(self.showing_live())
         self._set_inputs_editable(True)
         self._on_live_line(message)
         self._show_log()
@@ -2972,6 +2978,9 @@ class MainWindow(QMainWindow):
         self.sample_tag = QLabel("Sample data")
         self.sample_tag.setObjectName("sampleTag")
         self.sample_tag.setToolTip("Demo scans and charts use invented sample data. Live scans use real results.")
+        keep_space = self.sample_tag.sizePolicy()
+        keep_space.setRetainSizeWhenHidden(True)  # the title stays centred when the tag is hidden
+        self.sample_tag.setSizePolicy(keep_space)
         self.status_pill = StatusPill()
         self.status_pill.clicked.connect(self.show_api_settings)
         self.help_button = QPushButton("?")
@@ -3008,6 +3017,7 @@ class MainWindow(QMainWindow):
         self.findings_page.new_scan_requested.connect(self.new_scan)
         self.findings_page.finding_selected.connect(self.open_finding)
         self.stack.currentChanged.connect(self._on_page_changed)
+        self.scan_page.live_view_changed.connect(lambda _live: self._update_sample_tag())
         self.reports_page.new_scan_requested.connect(self.new_scan)
         self.home_page.getting_started_closed.connect(self._on_getting_started_closed)
         self.history_page.record_selected.connect(self.open_record)
@@ -3032,6 +3042,12 @@ class MainWindow(QMainWindow):
     def _on_page_changed(self, index):
         if index == self.FINDINGS:  # decisions made in a scan show up on the board
             self.findings_page.refresh(self.history)
+        self._update_sample_tag()
+
+    def _update_sample_tag(self):
+        """The Sample data tag is hidden while the Scan page shows a real scan."""
+        live = self.stack.currentIndex() == self.SCAN and self.scan_page.showing_live()
+        self.sample_tag.setVisible(not live)
 
     def _set_scan_origin(self, tab):
         self._scan_origin = tab
