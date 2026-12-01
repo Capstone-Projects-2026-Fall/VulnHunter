@@ -1634,8 +1634,10 @@ def test_board_lists_the_latest_scan_of_each_repo(qapp):
     counts = {name: int(chip.text().rsplit(" ", 1)[1]) for name, chip in page.chips.items()}
     assert counts["All"] == expected
     assert sum(v for name, v in counts.items() if name != "All") == expected
-    severities = [page.table.item(r, 1).text() for r in range(page.table.rowCount())]
-    assert severities == sorted(severities, key=gui.SEVERITY_ORDER.index)
+    # default order: open findings first, then closed ones, each by severity
+    key = [(page.table.item(r, 5).text() in ("Verified", "Merged", "Disputed"),
+            gui.SEVERITY_ORDER.index(page.table.item(r, 1).text())) for r in range(page.table.rowCount())]
+    assert key == sorted(key)
     assert [page.table.horizontalHeaderItem(c).text() for c in range(page.table.columnCount())] == [
         "ID", "Severity", "Finding", "Repository", "Location", "Status"]
 
