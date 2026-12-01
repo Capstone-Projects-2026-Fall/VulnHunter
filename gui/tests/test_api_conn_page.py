@@ -173,3 +173,52 @@ def test_failed_connect_reenables_buttons_and_emits_signal(app, fake_llm):
     assert wait_until(lambda: bool(seen))
     assert page.connect_btn.isEnabled()
     assert "Could not connect" in page.status.text()
+
+def test_deepseek_ping_uses_configured_base_url(app, fake_llm):
+    """The DeepSeek check must hit the configured base URL, never Anthropic."""
+    from gui.api_conn_page import PROVIDERS
+
+    page = ApiConnectorPage()
+    connected = []
+    page.connected.connect(lambda provider, label: connected.append((provider, label)))
+    _fill(page, "deepseek", "k-deepseek", fake_llm.url)
+    page.connect_clicked()
+    assert wait_until(lambda: connected, timeout=10.0)
+    assert connected == [("deepseek", "DeepSeek")]
+    assert fake_llm.requests, "the DeepSeek ping never reached the configured base URL"
+    request = fake_llm.requests[0]
+    assert request["path"] == "/v1/messages"
+    assert request["body"]["model"] == PROVIDERS["deepseek"]["model_id"] == "deepseek-v4-pro"
+    assert request["body"]["max_tokens"] == 8
+
+
+def test_on_connect_done_with_no_worker_does_not_crash(app):
+    """_on_connect_done must not crash when no check is running (_worker is None)."""
+    page = ApiConnectorPage()
+    assert page._worker is None
+    failures = []
+    connected = []
+    page.connect_failed.connect(failures.append)
+    page.connected.connect(lambda provider, label: connected.append((provider, label)))
+    page._on_connect_done(False, "bad key")
+    assert failures == ["bad key"]
+    page._on_connect_done(True, "Model: claude-opus-5-5")
+    assert connected == [("claude", "Claude (Anthropic)")]
+    assert page.connected_provider == "claude"
+
+
+def test_gemini_is_not_offered(app):
+    """Gemini must not be offered by the connector or accepted for live scans."""
+    from gui.api_conn_page import PROVIDERS
+    from gui.live_scan import provider_for_label
+
+    assert set(PROVIDERS) == {"claude", "deepseek"}
+    page = ApiConnectorPage()
+    keys = [page.provider_box.itemData(i) for i in range(page.provider_box.count())]
+    labels = [page.provider_box.itemText(i) for i in range(page.provider_box.count())]
+    assert "gemini" not in keys
+    assert not any("gemini" in label.lower() for label in labels)
+    with pytest.raises(ValueError):
+        provider_for_label("Gemini")
+    with pytest.raises(ValueError):
+        provider_for_label("Gemini (Google)")

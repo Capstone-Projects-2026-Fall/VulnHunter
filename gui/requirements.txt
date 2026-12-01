@@ -1,1 +1,2 @@
+anthropic
 PyQt5>=5.15,<6

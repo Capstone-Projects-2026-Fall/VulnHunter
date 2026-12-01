@@ -26,7 +26,7 @@ LIVE_PROVIDERS = ("claude", "deepseek")
 def provider_for_label(label: str) -> str:
     """'Claude Opus' -> 'claude', 'DeepSeek' -> 'deepseek'. Raises ValueError otherwise."""
     text = (label or "").lower().strip()
-    for key in ("claude", "deepseek", "gemini"):
+    for key in ("claude", "deepseek"):
         if text.startswith(key):
             return key
     raise ValueError(f"Unsupported model '{label}'. Live scans support Claude and DeepSeek.")

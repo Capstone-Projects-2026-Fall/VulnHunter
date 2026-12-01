@@ -13,11 +13,9 @@ from PyQt5.QtWidgets import (
 
 PROVIDERS = {
     "claude": {"label": "Claude (Anthropic)", "base_url": "",
-               "model_id": "claude-sonnet-5-5", "auth_mode": ""},
+               "model_id": "claude-opus-5-5", "auth_mode": ""},
     "deepseek": {"label": "DeepSeek", "base_url": "https://api.deepseek.com/anthropic",
-                 "model_id": "deepseek-chat", "auth_mode": "deepseek"},
-    "gemini": {"label": "Gemini (Google)", "base_url": "",
-               "model_id": "gemini-2.5-flash", "auth_mode": ""},
+                 "model_id": "deepseek-v4-pro", "auth_mode": "deepseek"},
 }
 
 GREEN, RED, BLUE, MUTED = "#4ADE80", "#F87171", "#38BDF8", "#7F93AD"
@@ -259,7 +257,7 @@ class ApiConnectorPage(QWidget):
     def _on_connect_done(self, ok, message):
         self._busy = False
         # The provider that was actually checked, which may differ from the one selected now.
-        verified = self._worker.provider
+        verified = self._worker.provider if self._worker is not None else self._current
         if ok:
             self.connected_provider = verified
             self._refresh_state()
@@ -288,7 +286,7 @@ class ApiConnectorPage(QWidget):
 
     # ---- used by the scan page
     def get_settings(self, provider):
-        """Saved settings for 'claude', 'deepseek' or 'gemini' (includes unsaved edits on screen)."""
+        """Saved settings for 'claude' or 'deepseek' (includes unsaved edits on screen)."""
         if provider == self._current:
             self.settings[provider] = self._form_values()
         return dict(self.settings.get(provider, {}))

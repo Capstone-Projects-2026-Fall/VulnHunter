@@ -2448,10 +2448,16 @@ class MainWindow(QMainWindow):
         self.history_page.record_selected.connect(self.open_record)
         self.scan_page.finished.connect(self.add_record)
         self.scan_page.state_loader = lambda repo, findings: apply_disputes(self.app_settings, repo, findings)
+        self.scan_page.settings_provider = self.connector_page.get_settings
         self.scan_page.finding_changed.connect(self._on_finding_changed)
         self.scan_page.repo_chart_requested.connect(self.show_repo_burndown)
         self.history_page.refresh(self.history)
         self._apply_zoom(self.DEFAULT_ZOOM)
+
+    def closeEvent(self, event):
+        """Stop the API connector's worker thread before the window closes."""
+        self.connector_page.shutdown()
+        super().closeEvent(event)
 
     def show_home(self):
         self._navigate_to(self.HOME)
