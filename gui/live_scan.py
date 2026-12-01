@@ -45,7 +45,7 @@ def find_program(name, path=None):
     if found:
         return found
     extra = os.pathsep.join(str(Path(d).expanduser()) for d in EXTRA_BIN_DIRS)
-    return shutil.which(name, path=extra)
+    return shutil.which(name, path=extra) if extra else None
 
 
 def phase_of_path(path, current=0):

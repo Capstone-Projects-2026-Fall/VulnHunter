@@ -191,16 +191,17 @@ def test_blank_repo_in_demo_mode_still_scans(qapp):
     assert records and records[0].repo.strip()
 
 
-# Not-implemented paths
+# Live route
 
-def test_unchecking_demo_shows_live_scan_not_wired(qapp):
+def test_live_scan_without_a_target_asks_for_one(qapp):
     page = ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
     page.demo.setChecked(False)
     page.start_scan()
 
-    assert "Live scan not wired yet" in page.output.toPlainText()
-    assert page.table.rowCount() == 0  # no findings are produced on the live route yet
+    assert "Enter a GitHub URL or pick a folder" in page.output.toPlainText()
+    assert page.table.rowCount() == 0
     assert not page.timer.isActive()
+    assert page._live is None and page.scan_btn.isEnabled()
 
 
 # Model dropdown

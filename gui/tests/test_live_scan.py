@@ -1,0 +1,276 @@
+"""Live scan pieces: scan_runner, results_parser, LiveScan and the Scan page, with a fake claude CLI.
+
+No network, no API key and no real claude: tests/fixtures/fake_claude.py stands in for the CLI.
+"""
+import json
+import os
+import stat
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from PyQt5.QtCore import QSettings
+from PyQt5.QtWidgets import QApplication
+
+import gui.live_scan as live_scan
+from gui import scan_runner
+from gui.live_scan import LiveScan, describe_event, phase_of_path, prior_results, short_number
+from gui.results_parser import parse_report, to_record
+
+FIXTURES = Path(__file__).parent / "fixtures"
+KEY = "sk-test-not-a-real-key"
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    yield app
+
+
+@pytest.fixture
+def fake_claude(tmp_path, monkeypatch):
+    """Put a fake `claude` first on PATH and point it at the sample report."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / "claude"
+    script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FIXTURES / "fake_claude.py"}" "$@"\n')
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("FAKE_README", str(FIXTURES / "sample_report_README.md"))
+    monkeypatch.setenv("FAKE_EXPECT_KEY", KEY)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a-claude-key-that-must-not-reach-deepseek")
+    monkeypatch.delenv("FAKE_CLAUDE_MODE", raising=False)
+    return script
+
+
+@pytest.fixture
+def target(tmp_path):
+    folder = tmp_path / "toy app"
+    folder.mkdir()
+    (folder / "app.py").write_text("print('hi')\n")
+    return folder
+
+
+def wait_for(qapp, scan, timeout=20):
+    """Run the event loop until the scan finishes or fails."""
+    result = {"lines": []}
+    scan.line.connect(result["lines"].append)
+    scan.finished.connect(lambda report, tokens, duration: result.update(report=report, tokens=tokens,
+                                                                        duration=duration))
+    scan.failed.connect(lambda message: result.update(error=message))
+    deadline = time.monotonic() + timeout
+    while "report" not in result and "error" not in result and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    return result
+
+
+# scan_runner
+
+def test_url_or_folder():
+    assert scan_runner.is_repo_url("https://github.com/capitalone/vulnhunter")
+    assert scan_runner.is_repo_url("git@github.com:org/repo.git")
+    assert not scan_runner.is_repo_url("/Users/me/Senior Year/code")
+    assert not scan_runner.is_repo_url("-oProxyCommand=x")
+
+
+def test_clone_command_stops_option_parsing(tmp_path):
+    dest = scan_runner.clone_dest("https://github.com/org/repo.git", tmp_path, stamp="2026-11-30-190000")
+    assert dest == tmp_path / "repo-2026-11-30-190000"
+    assert scan_runner.clone_command(" https://github.com/org/repo.git ", dest) == [
+        "git", "clone", "--depth", "1", "--", "https://github.com/org/repo.git", str(dest)]
+
+
+def test_results_dir_and_prompt(target):
+    results = scan_runner.prepare_results_dir(target, stamp="2026-11-30-190000")
+    assert results.is_dir() and results.name == "toy app_VULNHUNT_RESULTS_2026-11-30-190000"
+    branch, url = scan_runner.scan_metadata(target)
+    assert (branch, url) == ("unknown", "toy app")
+    prompt = scan_runner.build_prompt(target, results, branch, url)
+    assert prompt.startswith(f"/vulnhunt {target}")
+    assert f"- VULNHUNT_DIR: {results}" in prompt
+    assert "Bash is NOT available" in prompt and "read-only" in prompt
+
+
+def test_deepseek_env_drops_the_claude_key():
+    env = scan_runner.build_env("deepseek", KEY, base_env={"ANTHROPIC_API_KEY": "claude", "PATH": "/bin"})
+    assert "ANTHROPIC_API_KEY" not in env
+    assert env["ANTHROPIC_AUTH_TOKEN"] == KEY
+    assert env["ANTHROPIC_BASE_URL"] == scan_runner.DEEPSEEK_BASE_URL
+    assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == scan_runner.DEEPSEEK_PRO_MODEL
+
+
+def test_deepseek_env_falls_back_to_shell_key_and_needs_one():
+    assert scan_runner.build_env("deepseek", "", base_env={"DEEPSEEK_API_KEY": "k"})["ANTHROPIC_AUTH_TOKEN"] == "k"
+    with pytest.raises(ValueError):
+        scan_runner.build_env("deepseek", "", base_env={})
+
+
+def test_claude_env_drops_deepseek_routing():
+    env = scan_runner.build_env("claude", KEY, base_env={"ANTHROPIC_BASE_URL": "x", "ANTHROPIC_AUTH_TOKEN": "y"})
+    assert env == {"ANTHROPIC_API_KEY": KEY}
+    with pytest.raises(ValueError):
+        scan_runner.build_env("gemini", KEY, base_env={})
+
+
+def test_command_is_read_only_and_never_holds_the_key():
+    argv = scan_runner.build_command("PROMPT")
+    assert argv[:3] == ["claude", "-p", "PROMPT"]
+    tools = argv[argv.index("--allowedTools") + 1].split(",")
+    assert "Bash" not in tools
+    assert not any(KEY in a for a in argv)
+
+
+# results_parser
+
+def test_parse_sample_report(tmp_path):
+    results = tmp_path / "toy" / "toy_VULNHUNT_RESULTS_2026-11-30-190000"
+    results.mkdir(parents=True)
+    (results / "README.md").write_text((FIXTURES / "sample_report_README.md").read_text())
+    report = parse_report(results)
+    assert report.complete
+    assert (report.repository, report.branch, report.model) == (
+        "https://github.com/sample-org/toy-app", "main [abc1234]", "deepseek-v4-pro")
+    assert [(f.id, f.severity, f.status, f.cwe, f.location) for f in report.findings] == [
+        ("VULN-001", "High", "Open", "CWE-89", "app/routes.py:42"),
+        ("VULN-002", "Medium", "Fix proposed", "CWE-22", "app/files.py:88"),
+        ("VULN-003", "Low", "Verified", "CWE-117", ""),
+    ]
+    assert report.findings[0].title == "SQL injection in /search"
+    record = to_record(report, "DeepSeek", ["a line"], "1.75M", "19 min")
+    assert (record.repo, record.model, record.mode, record.tokens) == ("sample-org/toy-app", "DeepSeek", "Live", "1.75M")
+
+
+def test_unfinished_run_has_a_note(tmp_path):
+    results = tmp_path / "x_VULNHUNT_RESULTS_2026-11-30-190000"
+    (results / "results").mkdir(parents=True)
+    (results / "phase1_output.md").write_text("recon")
+    (results / "results" / "sg-1_inj_results.md").write_text("r")
+    report = parse_report(results)
+    assert not report.complete and report.findings == []
+    assert report.note == "Scan did not finish: README.md is missing (phase1_output.md, 1 result file)."
+
+
+# live_scan helpers
+
+def test_events_become_log_lines_and_phases(tmp_path):
+    lines, paths = describe_event({"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "Looking around."},
+        {"type": "tool_use", "name": "Read", "input": {"file_path": str(tmp_path / "src" / "app.py")}}]}}, tmp_path)
+    assert lines == ["Looking around.", "Read src/app.py"]
+    lines, _ = describe_event({"type": "user", "message": {"content": [
+        {"type": "tool_result", "is_error": True, "content": "Permission denied\nmore"}]}}, tmp_path)
+    assert lines == ["  ! Permission denied"]
+    assert phase_of_path("skills/vulnhunt/phases/phase2_hunt.md") == 1
+    assert phase_of_path("r/poc/VULN-001.md", 1) == 2
+    assert phase_of_path("r/README.md") == 3
+    assert phase_of_path("src/app.py", 2) == 2  # never moves backwards
+    assert (short_number(1750000), short_number(48200), short_number(900)) == ("1.75M", "48.2K", "900")
+
+
+def test_prior_results(target):
+    assert prior_results(target) == []
+    (target / "toy app_VULNHUNT_RESULTS_2026-01-01-000000").mkdir()
+    assert len(prior_results(target)) == 1
+
+
+# LiveScan with the fake claude
+
+def test_live_scan_end_to_end(qapp, fake_claude, target):
+    scan = LiveScan()
+    phases = []
+    scan.phase.connect(phases.append)
+    scan.start(str(target), "deepseek", KEY)
+    result = wait_for(qapp, scan)
+    assert "error" not in result, result.get("error")
+    checks = next(line for line in result["lines"] if line.startswith("checks "))
+    assert all(json.loads(checks[len("checks "):]).values()), checks
+    assert not any(KEY in line for line in result["lines"])
+    assert [f.id for f in result["report"].findings] == ["VULN-001", "VULN-002", "VULN-003"]
+    assert (result["tokens"], result["duration"]) == ("1.75M", "19 min")
+    assert phases == [1, 3]
+
+
+def test_live_scan_bad_folder(qapp):
+    scan = LiveScan()
+    errors = []
+    scan.failed.connect(errors.append)
+    scan.start("/no/such/folder", "deepseek", KEY)
+    assert errors and "Not a folder" in errors[0]
+
+
+def test_live_scan_without_claude(qapp, target, tmp_path, monkeypatch):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setattr(live_scan, "EXTRA_BIN_DIRS", [])
+    scan = LiveScan()
+    errors = []
+    scan.failed.connect(errors.append)
+    scan.start(str(target), "deepseek", KEY)
+    assert errors and "claude CLI was not found" in errors[0]
+
+
+def test_live_scan_failure_exit(qapp, fake_claude, target, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "fail")
+    scan = LiveScan()
+    scan.start(str(target), "deepseek", KEY)
+    result = wait_for(qapp, scan)
+    assert "exited with code 3" in result.get("error", "")
+
+
+def test_live_scan_stop(qapp, fake_claude, target, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "sleep")
+    scan = LiveScan()
+    lines = []
+    scan.line.connect(lines.append)
+    scan.start(str(target), "deepseek", KEY)
+    deadline = time.monotonic() + 10
+    while "Started: model fake-model" not in lines and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    scan.stop()
+    result = wait_for(qapp, scan)
+    assert result.get("error") == "Scan stopped."
+
+
+# Scan page and main window
+
+def test_scan_page_runs_a_live_scan(qapp, fake_claude, target, tmp_path, monkeypatch):
+    import gui.main_gui as gui
+    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    window.new_scan()
+    page = window.scan_page
+    records = []
+    page.finished.connect(records.append)
+    page.repo.setText(str(target))
+    page.model_box.setCurrentText("DeepSeek")
+    page.demo.setChecked(False)
+    page.start_scan()
+    deadline = time.monotonic() + 20
+    while not records and page._live is not None and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert records, page.output.toPlainText()
+    record = records[0]
+    assert (record.repo, record.model, record.mode) == ("sample-org/toy-app", "DeepSeek", "Live")
+    assert page.table.rowCount() == 3
+    assert "sample results" not in page.banner.label.text()
+    assert page.progress is None and page.scan_btn.isEnabled()
+
+
+def test_connected_key_is_used_for_that_provider_only(qapp, tmp_path):
+    import gui.main_gui as gui
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    window.connector_page.settings["deepseek"]["api_key"] = KEY
+    window.connector_page.connected.emit("deepseek", "DeepSeek")
+    page = window.scan_page
+    assert page.model_box.currentText() == "DeepSeek"
+    assert page._api_key_for("deepseek") == KEY
+    assert page._api_key_for("claude") == ""
+    window.connector_page.disconnected.emit()
+    assert page._api_key_for("deepseek") == ""
