@@ -118,13 +118,14 @@ def build_prompt(target, results_dir, branch_label, repo_url):
     )
 
 
-def build_env(provider, api_key="", base_env=None):
+def build_env(provider, api_key="", base_env=None, model="", base_url=""):
     """Environment for the claude process.
 
     deepseek: routes the CLI to DeepSeek exactly as vulnhunt.sh does, and drops ANTHROPIC_API_KEY
     so a Claude key is never sent to DeepSeek. The key comes from the app, else DEEPSEEK_API_KEY.
     claude: uses the key from the app if given, else ANTHROPIC_API_KEY or the normal claude login.
     Any DeepSeek routing left in the shell is dropped so a Claude key only goes to Anthropic.
+    model and base_url come from the API screen; blank keeps the defaults above.
     """
     env = dict(os.environ if base_env is None else base_env)
     if provider == "deepseek":
@@ -134,9 +135,9 @@ def build_env(provider, api_key="", base_env=None):
         env.pop("ANTHROPIC_API_KEY", None)
         flash = env.get("DEEPSEEK_FLASH_MODEL", DEEPSEEK_FLASH_MODEL)
         env.update({
-            "ANTHROPIC_BASE_URL": env.get("DEEPSEEK_BASE_URL", DEEPSEEK_BASE_URL),
+            "ANTHROPIC_BASE_URL": base_url or env.get("DEEPSEEK_BASE_URL", DEEPSEEK_BASE_URL),
             "ANTHROPIC_AUTH_TOKEN": key,
-            "ANTHROPIC_DEFAULT_OPUS_MODEL": env.get("DEEPSEEK_PRO_MODEL", DEEPSEEK_PRO_MODEL),
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": model or env.get("DEEPSEEK_PRO_MODEL", DEEPSEEK_PRO_MODEL),
             "ANTHROPIC_DEFAULT_SONNET_MODEL": flash,
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": flash,
             "CLAUDE_CODE_SUBAGENT_MODEL": "inherit",
@@ -147,16 +148,18 @@ def build_env(provider, api_key="", base_env=None):
             env.pop(name, None)
         if api_key:
             env["ANTHROPIC_API_KEY"] = api_key
+        if base_url:
+            env["ANTHROPIC_BASE_URL"] = base_url
     else:
         raise ValueError(f"Unknown provider '{provider}'. Use 'claude' or 'deepseek'.")
     return env
 
 
-def build_command(prompt):
+def build_command(prompt, model="opus"):
     """claude argv for a headless scan that streams JSON events to stdout."""
     return [
         "claude", "-p", prompt,
-        "--model", "opus",
+        "--model", model or "opus",
         "--output-format", "stream-json", "--verbose",
         "--permission-mode", "acceptEdits",
         "--allowedTools", ",".join(ALLOWED_TOOLS),

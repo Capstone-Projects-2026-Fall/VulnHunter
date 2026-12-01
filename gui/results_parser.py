@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from gui.data.mock_data import Finding, ScanRecord
+from gui.data.mock_data import Finding, ScanRecord, split_location
 
 # Report status -> GUI status. The audit never edits source files, so a "Fixed" finding has a
 # validated fix proposed, not applied.
@@ -73,20 +73,25 @@ def _summary_rows(lines):
     return []
 
 
-def _locations(lines):
-    """{VULN id: location} from each finding section's **Location** row."""
+def _sections(lines):
+    """{VULN id: {field: value}} from each finding section's field table (first value wins)."""
     found, current = {}, None
     for line in lines:
         section = _SECTION_RE.match(line)
         if section:
             current = section.group(1)
+            found.setdefault(current, {})
             continue
-        if current and current not in found and line.lstrip().startswith("|"):
+        if current and line.lstrip().startswith("|"):
             cells = _cells(line)
-            if len(cells) >= 2 and cells[0].lower() == "location":
-                match = _LOCATION_RE.search(cells[1])
-                found[current] = match.group(0) if match else cells[1]
+            if len(cells) >= 2 and cells[0] and cells[0].lower() != "field":
+                found[current].setdefault(cells[0].lower(), cells[1])
     return found
+
+
+def _location(fields):
+    match = _LOCATION_RE.search(fields.get("location", ""))
+    return match.group(0) if match else fields.get("location", "")
 
 
 def _progress_note(results_dir):
@@ -118,19 +123,25 @@ def parse_report(results_dir):
         if header and header.group(2):
             setattr(report, keys[header.group(1)], _clean(header.group(2)))
 
-    locations = _locations(lines)
+    sections = _sections(lines)
     for row in _summary_rows(lines):
         finding_id = row.get("id", "")
         if not finding_id.startswith("VULN-"):
             continue
         cwe = _CWE_RE.search(row.get("cwe", ""))
+        fields = sections.get(finding_id, {})
+        details = {key: fields[name] for key, name in (
+            ("root_cause", "root cause"), ("data_flow", "data flow"), ("entry_point", "entry point"),
+            ("input", "input"), ("fix", "fix")) if fields.get(name)}
+        details["code_root"] = str(results_dir.parent)
         report.findings.append(Finding(
             id=finding_id,
             severity=row.get("severity", ""),
             title=row.get("title", ""),
-            location=locations.get(finding_id, ""),
+            location=_location(fields),
             status=STATUS_MAP.get(row.get("status", "").lower(), "Open"),
             cwe=cwe.group(0) if cwe else "",
+            details=details,
         ))
     report.complete = True
     return report
@@ -156,4 +167,38 @@ def to_record(report, model, output, tokens="n/a", duration="n/a"):
         output=list(output),
         tokens=tokens,
         duration=duration,
+        results_dir=str(report.results_dir),
     )
+
+
+def finding_issue(finding):
+    """(what is wrong, what an attacker can do) for a live finding, from its report fields."""
+    details = finding.details
+    wrong = details.get("root_cause") or finding.title
+    if details.get("data_flow"):
+        wrong += f"\n\nData flow: {details['data_flow']}"
+    attacker = f"Reachable from {details['entry_point']}." if details.get("entry_point") else \
+        "See the PoC in the results folder."
+    if details.get("input"):
+        attacker += f" Input: {details['input']}."
+    return wrong, attacker
+
+
+def code_snippet(finding, context=3):
+    """[(line number, text), ...] around a live finding's line, read from the scanned folder.
+
+    Empty when the folder or file is gone, or the location points outside the scanned folder.
+    """
+    root = finding.details.get("code_root", "")
+    path, line = split_location(finding.location)
+    if not root or not line:
+        return []
+    root = Path(root).resolve()
+    source = (root / path).resolve()
+    if root not in source.parents:
+        return []
+    try:
+        lines = source.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    return [(n, lines[n - 1]) for n in range(max(1, line - context), min(len(lines), line + context) + 1)]

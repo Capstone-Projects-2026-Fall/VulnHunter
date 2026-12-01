@@ -16,7 +16,8 @@ from PyQt5.QtWidgets import QApplication
 import gui.live_scan as live_scan
 from gui import scan_runner
 from gui.live_scan import LiveScan, describe_event, phase_of_path, prior_results, short_number
-from gui.results_parser import parse_report, to_record
+from gui.data.mock_data import Finding
+from gui.results_parser import code_snippet, finding_issue, parse_report, to_record
 
 FIXTURES = Path(__file__).parent / "fixtures"
 KEY = "sk-test-not-a-real-key"
@@ -35,9 +36,13 @@ def fake_claude(tmp_path, monkeypatch):
     """Put a fake `claude` first on PATH and point it at the sample report."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    script = bin_dir / "claude"
-    script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FIXTURES / "fake_claude.py"}" "$@"\n')
-    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    if os.name == "nt":
+        script = bin_dir / "claude.cmd"
+        script.write_text(f'@"{sys.executable}" "{FIXTURES / "fake_claude.py"}" %*\n')
+    else:
+        script = bin_dir / "claude"
+        script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FIXTURES / "fake_claude.py"}" "$@"\n')
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setenv("FAKE_README", str(FIXTURES / "sample_report_README.md"))
     monkeypatch.setenv("FAKE_EXPECT_KEY", KEY)
@@ -116,6 +121,16 @@ def test_claude_env_drops_deepseek_routing():
         scan_runner.build_env("gemini", KEY, base_env={})
 
 
+def test_model_and_base_url_from_the_api_screen():
+    env = scan_runner.build_env("deepseek", KEY, base_env={}, model="deepseek-x", base_url="https://gw/anthropic")
+    assert (env["ANTHROPIC_DEFAULT_OPUS_MODEL"], env["ANTHROPIC_BASE_URL"]) == ("deepseek-x", "https://gw/anthropic")
+    env = scan_runner.build_env("claude", KEY, base_env={}, base_url="https://proxy")
+    assert env["ANTHROPIC_BASE_URL"] == "https://proxy"
+    argv = scan_runner.build_command("P", "claude-opus-5-5")
+    assert argv[argv.index("--model") + 1] == "claude-opus-5-5"
+    assert scan_runner.build_command("P", "")[4] == "opus"
+
+
 def test_command_is_read_only_and_never_holds_the_key():
     argv = scan_runner.build_command("PROMPT")
     assert argv[:3] == ["claude", "-p", "PROMPT"]
@@ -141,8 +156,28 @@ def test_parse_sample_report(tmp_path):
         ("VULN-003", "Low", "Verified", "CWE-117", ""),
     ]
     assert report.findings[0].title == "SQL injection in /search"
+    assert report.findings[0].details == {
+        "root_cause": "f-string SQL interpolation", "data_flow": 'q (routes.py:40) → db.execute(f"...{q}") (routes.py:42)',
+        "entry_point": "GET /search", "fix": 'Parameterized query: execute("... = ?", (q,))',
+        "code_root": str(results.parent)}
+    assert report.findings[2].details == {"code_root": str(results.parent)}
     record = to_record(report, "DeepSeek", ["a line"], "1.75M", "19 min")
     assert (record.repo, record.model, record.mode, record.tokens) == ("sample-org/toy-app", "DeepSeek", "Live", "1.75M")
+    assert record.results_dir == str(results)
+
+
+def test_live_finding_text_and_code(tmp_path):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "routes.py").write_text("".join(f"line {n}\n" for n in range(1, 11)))
+    finding = Finding("VULN-001", "High", "SQLi", "app/routes.py:5", "Open", "CWE-89",
+                      details={"root_cause": "f-string SQL", "data_flow": "q -> execute",
+                               "entry_point": "GET /search", "code_root": str(tmp_path)})
+    assert finding_issue(finding) == ("f-string SQL\n\nData flow: q -> execute", "Reachable from GET /search.")
+    assert code_snippet(finding) == [(n, f"line {n}") for n in range(2, 9)]
+    outside = Finding("VULN-002", "High", "x", "../secret.txt:1", "Open", details={"code_root": str(tmp_path)})
+    assert code_snippet(outside) == []
+    gone = Finding("VULN-003", "High", "x", "app/missing.py:3", "Open", details={"code_root": str(tmp_path)})
+    assert code_snippet(gone) == []
 
 
 def test_unfinished_run_has_a_note(tmp_path):
@@ -269,16 +304,27 @@ def test_scan_page_runs_a_live_scan(qapp, fake_claude, target, tmp_path, monkeyp
     assert page.table.rowCount() == 3
     assert "sample results" not in page.banner.label.text()
     assert page.progress is None and page.scan_btn.isEnabled()
+    assert page.repo_chart_card.isHidden()
+    # Saved for the next session, with its findings' report details.
+    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    saved = again.history[0]
+    assert (saved.repo, saved.mode, saved.results_dir) == (record.repo, "Live", record.results_dir)
+    assert saved.findings[0].details["entry_point"] == "GET /search"
+    again.delete_scan(0)
+    third = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    assert not any(r.results_dir for r in third.history)
 
 
-def test_connected_key_is_used_for_that_provider_only(qapp, tmp_path):
+def test_connected_settings_are_used_for_that_provider_only(qapp, tmp_path):
     import gui.main_gui as gui
     window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
     window.connector_page.settings["deepseek"]["api_key"] = KEY
     window.connector_page.connected.emit("deepseek", "DeepSeek")
     page = window.scan_page
     assert page.model_box.currentText() == "DeepSeek"
-    assert page._api_key_for("deepseek") == KEY
-    assert page._api_key_for("claude") == ""
+    conn = page._connection_for("deepseek")
+    assert (conn["api_key"], conn["model_id"], conn["base_url"]) == (
+        KEY, "deepseek-v4-pro", "https://api.deepseek.com/anthropic")
+    assert page._connection_for("claude") == {}
     window.connector_page.disconnected.emit()
-    assert page._api_key_for("deepseek") == ""
+    assert page._connection_for("deepseek") == {}

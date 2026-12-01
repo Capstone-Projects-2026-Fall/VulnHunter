@@ -13,9 +13,9 @@ from PyQt5.QtWidgets import (
 
 PROVIDERS = {
     "claude": {"label": "Claude (Anthropic)", "base_url": "",
-               "model_id": "claude-sonnet-5-5", "auth_mode": ""},
+               "model_id": "claude-opus-5-5", "auth_mode": ""},
     "deepseek": {"label": "DeepSeek", "base_url": "https://api.deepseek.com/anthropic",
-                 "model_id": "deepseek-chat", "auth_mode": "deepseek"},
+                 "model_id": "deepseek-v4-pro", "auth_mode": "deepseek"},
     "gemini": {"label": "Gemini (Google)", "base_url": "",
                "model_id": "gemini-2.5-flash", "auth_mode": ""},
 }

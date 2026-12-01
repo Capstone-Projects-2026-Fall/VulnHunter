@@ -10,7 +10,7 @@ import os
 import random
 import re
 from urllib.parse import quote
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -34,7 +34,7 @@ from PyQt5.QtWidgets import (
 
 from gui.data.mock_data import (
     ALL_REPOS, BURNDOWN_BY_REPO, DISABLED_MODELS, HUNT_PHASE, DISPUTE_REASONS,
-    MODEL_IDS, REPO_URL, SAMPLE_FINDINGS, SAMPLE_OUTPUT, SCAN_PHASES, SCAN_PHRASES, SEED_HISTORY,
+    Finding, MODEL_IDS, REPO_URL, SAMPLE_FINDINGS, SAMPLE_OUTPUT, SCAN_PHASES, SCAN_PHRASES, SEED_HISTORY,
     SEVERITY_ORDER, ScanRecord, burndown_series, burndown_totals, code_url, phase_of_line,
     burndown_repo_key, cwe_name, cwe_url, latest_scan_indexes, open_by_severity, result_level, sample_fix,
     repo_name, sample_issue, sample_repo_findings, sample_snippet, severity_summary, split_location, status_group,
@@ -42,7 +42,7 @@ from gui.data.mock_data import (
 )
 from gui.api_conn_page import ApiConnectorPage
 from gui.live_scan import LiveScan, prior_results
-from gui.results_parser import to_record
+from gui.results_parser import code_snippet, finding_issue, to_record
 from gui.scan_runner import is_repo_url
 
 STYLE = """
@@ -1231,6 +1231,29 @@ def set_reminder_hidden(settings, hidden):
 
 
 DISPUTES_KEY = "findings/disputes"
+LIVE_HISTORY_KEY = "history/live"
+
+
+def load_live_history(settings):
+    """Live scans saved in earlier sessions, newest first. Unreadable entries are skipped."""
+    try:
+        data = json.loads(settings.value(LIVE_HISTORY_KEY, "[]", type=str) or "[]")
+    except (TypeError, ValueError):
+        return []
+    records = []
+    for item in data if isinstance(data, list) else []:
+        try:
+            findings = [Finding(**f) for f in item.pop("findings", [])]
+            records.append(ScanRecord(findings=findings, **item))
+        except (TypeError, AttributeError):
+            continue
+    return records
+
+
+def save_live_history(settings, history):
+    """Keep the live scans (those with a results folder) for the next session."""
+    settings.setValue(LIVE_HISTORY_KEY, json.dumps([asdict(r) for r in history if r.results_dir]))
+    settings.sync()
 
 
 def load_disputes(settings):
@@ -1686,7 +1709,7 @@ class FindingPanel(QFrame):
         self.cwe_link.setObjectName("link")
         self.cwe_link.setCursor(Qt.PointingHandCursor)
         self.cwe_link.clicked.connect(self._open_cwe)
-        wrong, attacker = sample_issue(finding)
+        wrong, attacker = finding_issue(finding) if finding.details else sample_issue(finding)
         self.wrong_text = self._body(wrong)
         self.attacker_text = self._body(attacker)
         self.location_label = self._body(finding.location)
@@ -1697,7 +1720,8 @@ class FindingPanel(QFrame):
         self.code_view.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.code_view.setStyleSheet("font-family: Consolas, 'Courier New', monospace;")
         self._show_code()
-        self.fix_text = self._body(sample_fix(finding))
+        self.fix_text = self._body(finding.details.get("fix", "See the results folder.") if finding.details
+                                   else sample_fix(finding))
         self.decision_label = self._body("")
         self.decision_label.setObjectName("muted")
         self.action_note = self._body("")
@@ -1770,7 +1794,7 @@ class FindingPanel(QFrame):
         where.addWidget(self.location_label, 1)
         box.addLayout(where)
         box.addWidget(self.code_view)
-        box.addWidget(self._section("Proposed fix (sample)"))
+        box.addWidget(self._section("Proposed fix" if finding.details else "Proposed fix (sample)"))
         box.addWidget(self.fix_text)
         box.addWidget(self.decision_label)
         box.addWidget(self.action_note)
@@ -1793,10 +1817,11 @@ class FindingPanel(QFrame):
         return label
 
     def _show_code(self):
-        snippet = sample_snippet(self.finding)
+        live = bool(self.finding.details)
+        snippet = code_snippet(self.finding) if live else sample_snippet(self.finding)
         _path, flagged = split_location(self.finding.location)
         if not snippet:
-            self.code_view.setPlainText("No sample code for this finding.")
+            self.code_view.setPlainText("The code is not available." if live else "No sample code for this finding.")
             self.code_view.setFixedHeight(44)
             return
         lines = [f"{'>' if number == flagged else ' '} {number:>4} | {text}" for number, text in snippet]
@@ -1916,7 +1941,7 @@ class ScanPage(QWidget):
         self._sort_order = Qt.AscendingOrder
         self._scan_repo = ""
         self.state_loader = None  # fn(repo, findings): marks findings disputed in earlier sessions
-        self.key_source = None  # fn(provider): API key connected in the app, or "" to use the shell or claude login
+        self.settings_source = None  # fn(provider): {api_key, model_id, base_url} connected in the app, or {}
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._next_line)
         self.phrase_timer = QTimer(self)
@@ -2040,6 +2065,7 @@ class ScanPage(QWidget):
         self._set_inputs_editable(True)
         self.repo.clear()
         self.demo.setChecked(True)
+        self.repo_chart_card.show()
         self._fill_table([])
         self._set_repo_chart(None)
         self.output.clear()
@@ -2057,6 +2083,7 @@ class ScanPage(QWidget):
         self.demo.setChecked(record.mode == "Demo")
         self._fill_table(record.findings)
         self._set_repo_chart(record.repo)
+        self.repo_chart_card.setVisible(not record.results_dir)  # live scans have no trend data yet
         self.output.setPlainText("\n".join(record.output))
         self.breadcrumb.set_current(record.repo)
         self._set_inputs_editable(False)
@@ -2204,6 +2231,7 @@ class ScanPage(QWidget):
         self.banner.hide()
         self._fill_table([])
         self._set_repo_chart(None)
+        self.repo_chart_card.show()
         self.output.clear()
         self.scan_btn.setEnabled(False)
         self._line_index = 0
@@ -2277,14 +2305,15 @@ class ScanPage(QWidget):
         if self.output.isHidden():
             self._toggle_log()
 
-    def _api_key_for(self, provider):
-        return self.key_source(provider) if self.key_source is not None else ""
+    def _connection_for(self, provider):
+        return self.settings_source(provider) if self.settings_source is not None else {}
 
     def _start_live(self):
         target = self.repo.text().strip()
         self.banner.hide()
         self._fill_table([])
         self._set_repo_chart(None)
+        self.repo_chart_card.hide()
         self.output.clear()
         self._show_log()
         if not target:
@@ -2313,7 +2342,8 @@ class ScanPage(QWidget):
         self._open_progress()
         self.progress.set_live(self._confirm_stop)
         self.phrase_timer.start(self.PHRASE_INTERVAL_MS)
-        live.start(target, provider, self._api_key_for(provider))
+        conn = self._connection_for(provider)
+        live.start(target, provider, conn.get("api_key", ""), conn.get("model_id", ""), conn.get("base_url", ""))
 
     def _confirm_stop(self):
         return QMessageBox.question(
@@ -2482,8 +2512,10 @@ class MainWindow(QMainWindow):
             app.installEventFilter(self)
         screen = QApplication.primaryScreen().availableGeometry()
         self.resize(*default_window_size(screen.width(), screen.height()))
-        # Newest first; held in memory only. Copies, so decisions never change the sample data.
-        self.history = [replace(r, findings=[replace(f) for f in r.findings]) for r in SEED_HISTORY]
+        # Newest first. Live scans are saved in the settings; the sample scans are copies, so decisions
+        # never change the sample data.
+        self.history = load_live_history(self.app_settings) + [
+            replace(r, findings=[replace(f) for f in r.findings]) for r in SEED_HISTORY]
         for record in self.history:
             apply_disputes(self.app_settings, record.repo, record.findings)
 
@@ -2525,7 +2557,7 @@ class MainWindow(QMainWindow):
 
         self.sample_tag = QLabel("Sample data")
         self.sample_tag.setObjectName("sampleTag")
-        self.sample_tag.setToolTip("Every scan and chart in this app uses invented sample data.")
+        self.sample_tag.setToolTip("Demo scans and charts use invented sample data. Live scans use real results.")
         self.status_pill = StatusPill()
         self.status_pill.clicked.connect(self.show_api_settings)
         self.help_button = QPushButton("?")
@@ -2567,7 +2599,7 @@ class MainWindow(QMainWindow):
         self.history_page.record_selected.connect(self.open_record)
         self.scan_page.finished.connect(self.add_record)
         self.scan_page.state_loader = lambda repo, findings: apply_disputes(self.app_settings, repo, findings)
-        self.scan_page.key_source = self._connected_key
+        self.scan_page.settings_source = self._connected_settings
         self.scan_page.finding_changed.connect(self._on_finding_changed)
         self.scan_page.repo_chart_requested.connect(self.show_repo_burndown)
         self.history_page.refresh(self.history)
@@ -2622,11 +2654,11 @@ class MainWindow(QMainWindow):
         if model:
             self.scan_page.model_box.setCurrentText(model)
 
-    def _connected_key(self, provider):
-        """The key checked on the API screen, when the scan uses that provider. Held in memory only."""
+    def _connected_settings(self, provider):
+        """Key, model and base URL checked on the API screen, when the scan uses that provider. In memory only."""
         if self.connected_provider and self.connected_provider[0] == provider:
-            return self.connector_page.get_settings(provider).get("api_key", "")
-        return ""
+            return self.connector_page.get_settings(provider)
+        return {}
 
     def on_llm_disconnected(self):
         self.connected_provider = None
@@ -2704,11 +2736,14 @@ class MainWindow(QMainWindow):
         """Remove a scan (already confirmed) from the history and the findings board."""
         if 0 <= index < len(self.history):
             del self.history[index]
+            save_live_history(self.app_settings, self.history)
             self.history_page.refresh(self.history)
             self.findings_page.refresh(self.history)
 
     def add_record(self, record):
         self.history.insert(0, record)
+        if record.results_dir:
+            save_live_history(self.app_settings, self.history)
         self.history_page.refresh(self.history)
 
     def _clamp_zoom(self, zoom):

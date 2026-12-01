@@ -134,6 +134,8 @@ class LiveScan(QObject):
         self.results_dir = None
         self._provider = ""
         self._api_key = ""
+        self._model = ""
+        self._base_url = ""
         self._buffer = b""
         self._phase = 0
         self._stopping = False
@@ -146,8 +148,10 @@ class LiveScan(QObject):
         return self.process is not None and self.process.state() != QProcess.NotRunning
 
     # ---- start
-    def start(self, target_text, provider, api_key=""):
+    def start(self, target_text, provider, api_key="", model="", base_url=""):
+        """model and base_url come from the API screen; blank keeps the defaults."""
         self._provider, self._api_key = provider, api_key
+        self._model, self._base_url = model, base_url
         target_text = target_text.strip()
         if is_repo_url(target_text):
             git = find_program("git")
@@ -176,7 +180,7 @@ class LiveScan(QObject):
 
     def _start_claude(self, target):
         try:
-            env = build_env(self._provider, self._api_key)
+            env = build_env(self._provider, self._api_key, model=self._model, base_url=self._base_url)
         except ValueError as e:
             return self._fail(str(e))
         claude = find_program("claude", env.get("PATH"))
@@ -188,7 +192,9 @@ class LiveScan(QObject):
             return self._fail(f"Could not create the results folder: {e}")
         self.target = Path(target)
         branch, repo_url = scan_metadata(target)
-        argv = build_command(build_prompt(target, self.results_dir, branch, repo_url))
+        # DeepSeek maps "opus" to its model through the environment; Claude takes the model directly.
+        model = self._model if self._provider == "claude" and self._model else "opus"
+        argv = build_command(build_prompt(target, self.results_dir, branch, repo_url), model)
         self.line.emit(f"Scanning {target} ({self._provider}, read-only)")
         self.line.emit(f"Results: {self.results_dir}")
         self._started = time.monotonic()

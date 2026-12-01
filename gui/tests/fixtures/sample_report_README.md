@@ -20,6 +20,10 @@
 |---|---|
 | **Title** | SQL injection |
 | **Location** | `app/routes.py:42` (primary instance) |
+| **Entry Point** | GET /search |
+| **Data Flow** | `q` (routes.py:40) → `db.execute(f"...{q}")` (routes.py:42) |
+| **Fix** | Parameterized query: `execute("... = ?", (q,))` |
+| **Root Cause** | f-string SQL interpolation |
 
 ### [VULN-002] Path traversal in download
 | Field | Value |
