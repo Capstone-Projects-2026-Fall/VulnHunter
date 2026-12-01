@@ -507,11 +507,12 @@ def test_fix_session_end_marks_pr_open_and_verify_all(qapp, fake_claude, target,
     page.start_scan()
     assert pump(qapp, lambda: page._live is None)
     by_id = {f.id: f for f in page._findings}
+    untouched = by_id["VULN-003"].status  # not covered by the PR: must not change
     page._expand(page._rows.index(by_id["VULN-001"]))
     pr = "https://github.com/me/toy-app/pull/7"
 
     page._on_fix_ended(by_id["VULN-001"], list(page._findings), pr, ["VULN-001", "VULN-002"])
-    assert [by_id[i].status for i in ("VULN-001", "VULN-002", "VULN-003")] == ["PR open", "PR open", "Open"]
+    assert [by_id[i].status for i in ("VULN-001", "VULN-002", "VULN-003")] == ["PR open", "PR open", untouched]
     assert pr in page.panel.action_note.text() and page.verify_all_btn.isVisibleTo(page)
     statuses = {page.table.item(r, 0).text(): page.table.item(r, 4).text()
                 for r in range(page.table.rowCount()) if page.table.item(r, 4) is not None}
@@ -519,7 +520,7 @@ def test_fix_session_end_marks_pr_open_and_verify_all(qapp, fake_claude, target,
 
     page.verify_all_btn.click()  # one verify run for both
     assert pump(qapp, lambda: page._live is None)
-    assert [by_id[i].status for i in ("VULN-001", "VULN-002", "VULN-003")] == ["Verified", "Verified", "Open"]
+    assert [by_id[i].status for i in ("VULN-001", "VULN-002", "VULN-003")] == ["Verified", "Verified", untouched]
     assert page.panel.action_note.text() == "Verify: FIXED. fake rationale"
     assert not page.verify_all_btn.isVisibleTo(page)
 
