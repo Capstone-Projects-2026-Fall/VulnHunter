@@ -15,6 +15,20 @@ import gc
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _temp_qsettings(tmp_path):
+    """Every QSettings in a test uses an INI file under this test's tmp_path.
+
+    Without this, a bare QSettings() writes the real settings store (the registry on Windows,
+    a plist on macOS, ~/.config on Linux), so saved state such as disputes leaks into later runs.
+    """
+    from PyQt5.QtCore import QSettings
+    QSettings.setDefaultFormat(QSettings.IniFormat)
+    for scope in (QSettings.UserScope, QSettings.SystemScope):
+        QSettings.setPath(QSettings.IniFormat, scope, str(tmp_path / "qsettings"))
+    yield
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _tidy_qt_at_exit():
     """Delete leftover widgets in order before Python shuts down; otherwise Qt can crash on exit."""
