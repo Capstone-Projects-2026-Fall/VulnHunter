@@ -9,6 +9,7 @@ import math
 import os
 import random
 import re
+import time
 from urllib.parse import quote
 from dataclasses import replace
 from datetime import datetime
@@ -27,13 +28,13 @@ from PyQt5.QtGui import (
 from PyQt5.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QGridLayout,
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
-    QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate,
+    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate,
     QStyleOptionViewItem, QTabBar, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
     QSizePolicy,
 )
 
 from gui.data.mock_data import (
-    ALL_REPOS, BURNDOWN_BY_REPO, DISABLED_MODELS, HUNT_PHASE, DISPUTE_REASONS,
+    ALL_REPOS, BURNDOWN_BY_REPO, HUNT_PHASE, DISPUTE_REASONS,
     MODEL_IDS, REPO_URL, SAMPLE_FINDINGS, SAMPLE_OUTPUT, SCAN_PHASES, SCAN_PHRASES, SEED_HISTORY,
     SEVERITY_ORDER, ScanRecord, burndown_series, burndown_totals, code_url, phase_of_line,
     burndown_repo_key, cwe_name, cwe_url, latest_scan_indexes, open_by_severity, result_level, sample_fix,
@@ -2174,6 +2175,10 @@ class ScanPage(QWidget):
         self._dim = None  # darkens the window behind it
         self._chart_repo = None
         self._phase = 0
+        self._live_stage = 0
+        self._live_started_at = None
+        self._live_timer = QTimer(self)
+        self._live_timer.timeout.connect(self._tick_live_timer)
 
         self.breadcrumb = Breadcrumb("Findings", "New scan")
         self.breadcrumb.back_clicked.connect(self.back_requested)
@@ -2183,10 +2188,8 @@ class ScanPage(QWidget):
         self.repo = QLineEdit()
         self.repo.setPlaceholderText("GitHub URL or local path")
         self.model_box = QComboBox()
-        self.model_box.addItems(list(MODEL_IDS) + [f"{m} (not available yet)" for m in DISABLED_MODELS])
-        for i in range(len(MODEL_IDS), self.model_box.count()):
-            self.model_box.model().item(i).setEnabled(False)
-        self.model_box.setToolTip("Model used for the scan. Greyed-out models are not available yet.")
+        self.model_box.addItems(list(MODEL_IDS))
+        self.model_box.setToolTip("Model used for the scan.")
         self.repo.setToolTip("Repository to scan. Not used in demo mode.")
         self.demo = QCheckBox("Demo")
         self.demo.setToolTip("Replay sample data. No API key, network or Claude access needed.")
@@ -2202,6 +2205,29 @@ class ScanPage(QWidget):
         top.addWidget(self.model_box)
         top.addWidget(self.demo)
         top.addWidget(self.scan_btn)
+
+        # Inline live-scan status: stage, indeterminate progress and elapsed
+        # time, in the page itself. No popup, and the page stays usable while a scan runs.
+        self._live_status = QFrame()
+        self._live_status.setObjectName("card")
+        self._live_stage_label = QLabel("Ready")
+        self._live_stage_label.setObjectName("muted")
+        self._live_progress = QProgressBar()
+        self._live_progress.setRange(0, 0)  # indeterminate: a live scan reports no total
+        self._live_progress.setTextVisible(False)
+        self._live_progress.setMaximumHeight(8)
+        self._live_progress.setStyleSheet(
+            "QProgressBar { border: 1px solid #223A5A; border-radius: 4px; background: #0F1C31; }"
+            "QProgressBar::chunk { background: #38BDF8; border-radius: 4px; }")
+        self._live_elapsed_label = QLabel("0:00")
+        self._live_elapsed_label.setObjectName("muted")
+        status_row = QHBoxLayout(self._live_status)
+        status_row.setContentsMargins(12, 8, 12, 8)
+        status_row.setSpacing(12)
+        status_row.addWidget(self._live_stage_label)
+        status_row.addWidget(self._live_progress, 1)
+        status_row.addWidget(self._live_elapsed_label)
+        self._live_status.hide()
 
         # Findings table: click a row to open its details underneath, click again to close.
         self.table = make_table(["ID", "Severity", "Finding", "Location", "Status"])
@@ -2266,6 +2292,7 @@ class ScanPage(QWidget):
         layout.addWidget(self.breadcrumb)
         layout.addWidget(self.banner)
         layout.addLayout(top)
+        layout.addWidget(self._live_status)
         layout.addLayout(body, 1)
         layout.addWidget(self.log_toggle, 0, Qt.AlignLeft)
         layout.addWidget(self.output)
@@ -2274,6 +2301,9 @@ class ScanPage(QWidget):
     def reset(self):
         """Blank page for a new scan."""
         self.timer.stop()
+        self._live_timer.stop()
+        self._live_started_at = None
+        self._live_status.hide()
         self._close_progress()
         self.banner.hide()
         self._set_inputs_editable(True)
@@ -2288,6 +2318,9 @@ class ScanPage(QWidget):
     def show_record(self, record):
         """Read-only view of a past scan."""
         self.timer.stop()
+        self._live_timer.stop()
+        self._live_started_at = None
+        self._live_status.hide()
         self._close_progress()
         self.banner.hide()
         self.repo.setText(record.repo)
@@ -2462,6 +2495,50 @@ class ScanPage(QWidget):
         self.model_box.setEnabled(editable)
         self.demo.setEnabled(editable)
         self.scan_btn.setEnabled(editable)
+
+    # Inline live-scan status: stage, progress bar and elapsed timer. Called by
+    # gui/live_scan.py; the demo replay keeps its own popup and never touches this.
+    def _live_status_start(self):
+        from gui.live_scan import LIVE_STAGE_NAMES
+
+        self._live_stage = 0
+        self._live_started_at = time.monotonic()
+        self._live_stage_label.setText(f"{LIVE_STAGE_NAMES[0]}...")
+        self._live_elapsed_label.setText("0:00")
+        self._live_progress.show()
+        self._live_status.show()
+        self._live_timer.start(1000)
+
+    def _on_live_line(self, line):
+        from gui.live_scan import LIVE_STAGE_NAMES, stage_for_line
+
+        stage = stage_for_line(line, self._live_stage)
+        if stage != self._live_stage:
+            self._live_stage = stage
+            self._live_stage_label.setText(f"{LIVE_STAGE_NAMES[stage]}...")
+
+    def _tick_live_timer(self):
+        from gui.live_scan import format_elapsed
+
+        if self._live_started_at is None:
+            return
+        self._live_elapsed_label.setText(format_elapsed(time.monotonic() - self._live_started_at))
+
+    def _live_status_finish(self, ok, message=""):
+        from gui.live_scan import format_elapsed
+
+        self._live_timer.stop()
+        if self._live_started_at is not None:
+            self._live_elapsed_label.setText(
+                format_elapsed(time.monotonic() - self._live_started_at))
+        self._live_progress.hide()
+        if ok:
+            self._live_stage_label.setText("Done")
+        elif "stopped" in (message or "").lower():
+            self._live_stage_label.setText("Stopped")
+        else:
+            self._live_stage_label.setText("Failed")
+        # The status stays visible, so the total time stays readable until the next scan.
 
     # Scan with LLM Connector:
     def start_scan(self):

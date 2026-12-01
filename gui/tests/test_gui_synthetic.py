@@ -22,7 +22,7 @@ from PyQt5.QtWidgets import QApplication, QLabel
 from gui import main_gui as gui
 from gui.main_gui import HistoryPage, MainWindow, ScanPage
 from gui.data.mock_data import (
-    DISABLED_MODELS, MODEL_IDS, SAMPLE_FINDINGS, SAMPLE_OUTPUT, SAMPLE_SNIPPETS, SEED_HISTORY,
+    MODEL_IDS, SAMPLE_FINDINGS, SAMPLE_OUTPUT, SAMPLE_SNIPPETS, SEED_HISTORY,
     SEVERITY_ORDER, Finding, code_url, sample_fix, sample_issue, sample_snippet, split_location,
 )
 
@@ -246,16 +246,13 @@ def test_main_window_wires_scan_page_settings_to_connector_page(qapp):
 
 # Model dropdown
 
-def test_model_dropdown_enabled_and_disabled_entries(qapp):
+def test_model_dropdown_offers_only_claude_and_deepseek(qapp):
     page = ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
     model = page.model_box.model()
-    enabled = [page.model_box.itemText(i) for i in range(page.model_box.count())
-               if model.item(i).isEnabled()]
-    disabled = [page.model_box.itemText(i) for i in range(page.model_box.count())
-                if not model.item(i).isEnabled()]
-    assert enabled == list(MODEL_IDS)
-    assert len(disabled) == len(DISABLED_MODELS)
-    assert all("not available yet" in name for name in disabled)
+    items = [page.model_box.itemText(i) for i in range(page.model_box.count())]
+    assert items == list(MODEL_IDS) == ["Claude Opus", "DeepSeek"]
+    assert all(model.item(i).isEnabled() for i in range(page.model_box.count()))
+    assert not any("openai" in name.lower() or "gemini" in name.lower() for name in items)
 
 
 def test_model_dropdown_selection_can_change(qapp):

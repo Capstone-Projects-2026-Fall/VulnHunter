@@ -22,6 +22,32 @@ from gui.data.mock_data import MODEL_IDS, ScanRecord
 
 LIVE_PROVIDERS = ("claude", "deepseek")
 
+# Stages shown in the inline scan status on the Scan page, in order. A live scan
+# never reports a total, so the bar is indeterminate and the stage is the progress.
+LIVE_STAGE_NAMES = ("Cloning", "Reading files", "Analyzing", "Saving results")
+
+
+def format_elapsed(seconds) -> str:
+    """Seconds as mm:ss, for the scan timer."""
+    seconds = max(0, int(seconds))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def stage_for_line(line: str, current: int = 0) -> int:
+    """Stage (0 to 3) a live-scan log line belongs to. Unknown lines keep the
+    current stage, and the stage never moves backwards."""
+    text = line or ""
+    if text.startswith("Results:") or "Results saved to" in text \
+            or text.startswith("[done]") or text.startswith("[+]"):
+        return max(current, 3)
+    if "Starting Claude SDK" in text or text.startswith("[phase"):
+        return max(current, 2)
+    if "Read(" in text or "Clone complete" in text:
+        return max(current, 1)
+    if "Cloning" in text or "agent.clone" in text or text.startswith("[scan]"):
+        return max(current, 0)
+    return current
+
 
 def provider_for_label(label: str) -> str:
     """'Claude Opus' -> 'claude', 'DeepSeek' -> 'deepseek'. Raises ValueError otherwise."""
@@ -114,8 +140,12 @@ def start_live_scan(page, selected_model: str) -> None:
     page._set_inputs_editable(False)
     page.scan_btn.setText("Stop")
     page.scan_btn.setEnabled(True)
+    if hasattr(page, "_live_status_start"):
+        page._live_status_start()
     page._agent = agent_scan.AgentScan(command, env, cwd=str(agent_scan.AGENT_DIR), prerun=preflight)
     page._agent.line.connect(page.output.appendPlainText)
+    if hasattr(page, "_on_live_line"):
+        page._agent.line.connect(page._on_live_line)
     page._agent.done.connect(lambda ok, msg, findings, lines: _finish(page, ok, msg, findings, lines))
     page._agent.start()
 
@@ -128,6 +158,8 @@ def _finish(page, ok: bool, message: str, findings, lines) -> None:
     page._set_inputs_editable(True)
     page.scan_btn.setText("Scan")
     page.scan_btn.setEnabled(True)
+    if hasattr(page, "_live_status_finish"):
+        page._live_status_finish(ok, message)
     page.output.appendPlainText("\n" + message)
     if not ok:
         return

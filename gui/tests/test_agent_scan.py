@@ -139,6 +139,16 @@ def test_env_for_claude_keeps_other_keys_out():
     assert "DEEPSEEK_API_KEY" not in env
 
 
+def test_env_on_windows_relaxes_sandbox_fail_if_unavailable(monkeypatch):
+    monkeypatch.setattr(agent_scan.os, "name", "nt")
+    env = agent_scan.build_env("deepseek", "sk-deep", "deepseek-v4-pro", "", {})
+    assert env["VULNHUNT_SANDBOX_FAIL_IF_UNAVAILABLE"] == "false"
+
+    monkeypatch.setattr(agent_scan.os, "name", "posix")
+    env = agent_scan.build_env("deepseek", "sk-deep", "deepseek-v4-pro", "", {})
+    assert "VULNHUNT_SANDBOX_FAIL_IF_UNAVAILABLE" not in env
+
+
 def test_env_rejects_unsupported_provider():
     with pytest.raises(ValueError):
         agent_scan.build_env("gemini", "k", "m", "", {})
@@ -294,10 +304,49 @@ def test_live_scan_requires_a_key(page):
     assert "API Connector" in page.output.toPlainText()
 
 
-def test_live_scan_rejects_unsupported_models(page):
-    page.model_box.setCurrentText("OpenAI (not available yet)")
+def test_format_elapsed():
+    from gui.live_scan import format_elapsed
+
+    assert format_elapsed(0) == "0:00"
+    assert format_elapsed(65) == "1:05"
+    assert format_elapsed(151) == "2:31"
+
+
+def test_stage_for_line_never_moves_backwards():
+    from gui.live_scan import stage_for_line
+
+    assert stage_for_line("[scan] target: https://github.com/org/repo") == 0
+    assert stage_for_line("Cloning into 'repo'...", 0) == 0
+    assert stage_for_line("agent.runner: Read(/tmp/repo/app.py)", 0) == 1
+    assert stage_for_line("Starting Claude SDK: model=deepseek-v4-pro", 1) == 2
+    assert stage_for_line("Results:  /tmp/results", 2) == 3
+    assert stage_for_line("Cloning into 'repo'...", 3) == 3  # never backwards
+    assert stage_for_line("unrelated log line", 2) == 2
+
+
+def test_live_scan_shows_inline_status_and_timer(page):
+    records = []
+    page.finished.connect(records.append)
+    assert page._live_status.isHidden()
     page.start_scan()
-    assert "Error" in page.output.toPlainText()
+    assert not page._live_status.isHidden()
+    assert page._live_stage_label.text() == "Cloning..."
+    assert page._live_timer.isActive()
+    assert wait_until(lambda: bool(records))
+    assert page._live_stage_label.text() == "Done"
+    assert not page._live_timer.isActive()
+    assert not page._live_status.isHidden()  # total time stays readable
+
+
+def test_live_scan_rejects_unsupported_models():
+    """OpenAI and Gemini are not in the model dropdown, and the live-scan
+    provider lookup rejects them too."""
+    from gui.live_scan import provider_for_label
+
+    with pytest.raises(ValueError):
+        provider_for_label("OpenAI")
+    with pytest.raises(ValueError):
+        provider_for_label("Gemini")
 
 
 def test_preflight_problem_is_shown_and_ui_recovers(page):

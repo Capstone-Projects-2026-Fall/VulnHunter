@@ -64,6 +64,10 @@ def build_env(provider: str, api_key: str, model_id: str, base_url: str = "",
         env["ANTHROPIC_API_KEY"] = api_key
     else:
         raise ValueError(f"Live scans support Claude and DeepSeek, not '{provider}'.")
+    if os.name == "nt":
+        # Native Windows has no Claude Code sandbox, so failIfUnavailable=true makes
+        # the CLI refuse to start. Let it fall back to unsandboxed execution on Windows only.
+        env["VULNHUNT_SANDBOX_FAIL_IF_UNAVAILABLE"] = "false"
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     return env
