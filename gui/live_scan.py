@@ -65,6 +65,13 @@ def _problem(page, selected_model: str):
     if not settings.get("api_key"):
         return (f"No API key for {selected_model}. Open the API Connector page, enter a key "
                 "and press Connect, or tick Demo mode."), None
+    if provider == "deepseek":
+        base_url = (settings.get("base_url") or "").strip()
+        if base_url.rstrip("/").endswith("/v1"):
+            return (
+                f"DeepSeek base URL must not end in /v1 (the CLI appends /v1/messages itself), got {base_url}. Remove /v1 from the base URL, for example https://api.deepseek.com/anthropic.",
+                None,
+            )
     return None, (provider, repo, settings)
 
 
@@ -112,6 +119,7 @@ def start_live_scan(page, selected_model: str) -> None:
 
 
 def _finish(page, ok: bool, message: str, findings, lines) -> None:
+    page._agent = None
     page._set_inputs_editable(True)
     page.scan_btn.setText("Scan")
     page.scan_btn.setEnabled(True)

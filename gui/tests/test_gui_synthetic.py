@@ -193,24 +193,36 @@ def test_blank_repo_in_demo_mode_still_scans(qapp):
 
 # Not-implemented paths
 
-def test_unchecking_demo_takes_live_route_and_shows_errors(qapp, monkeypatch):
-    # The live route calls LLMConnector. Stub it so no real request is ever made.
-    calls = []
-
-    class FakeConnector:
-        def __init__(self, model_name):
-            calls.append(model_name)
-            raise RuntimeError("stubbed: no network in tests")
-
-    monkeypatch.setattr(gui, "LLMConnector", FakeConnector)
+def test_unchecking_demo_takes_live_route_and_shows_errors(qapp):
     page = ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
+    page.repo.setText("https://github.com/org/repo")
     page.demo.setChecked(False)
     page.start_scan()
-
-    assert calls == ["Claude Opus"]
-    assert "stubbed: no network in tests" in page.output.toPlainText()
-    assert page.table.rowCount() == 0  # no findings are produced on the live route yet
+    assert "No API key" in page.output.toPlainText()
+    assert page.table.rowCount() == 0
     assert not page.timer.isActive()
+    assert getattr(page, "_agent", None) is None
+    assert page.scan_btn.text() == "Scan"
+
+
+def test_main_window_wires_scan_page_settings_to_connector_page(qapp):
+    window = MainWindow()
+    assert window.scan_page.settings_provider == window.connector_page.get_settings
+    index = window.connector_page.provider_box.findData("deepseek")
+    assert index >= 0
+    window.connector_page.provider_box.setCurrentIndex(index)
+    window.connector_page.api_key.setText("sk-test-deepseek")
+    settings = window.scan_page.settings_provider("deepseek")
+    assert settings["api_key"] == "sk-test-deepseek"
+    assert settings["base_url"] == "https://api.deepseek.com/anthropic"
+    page = window.scan_page
+    page.repo.setText("https://github.com/org/repo")
+    page.model_box.setCurrentText("DeepSeek")
+    page.demo.setChecked(False)
+    page.confirm_live_scan = lambda repo, model: False
+    page.start_scan()
+    assert "No API key" not in page.output.toPlainText()
+    assert getattr(page, "_agent", None) is None
 
 
 # Model dropdown
