@@ -834,9 +834,9 @@ class BarChart(QWidget):
             return
         metrics = QFontMetrics(p.font())
         peak = max((sum(v for v, _c in segments) for _l, segments, _t, _x in self.rows), default=0) or 1
-        # The label column grows to fit the longest label (up to 55% of the chart), so names are not cut short.
+        # The label column grows to fit the longest label (up to 65% of the chart), so names are not cut short.
         longest = max(metrics.horizontalAdvance(row[0]) for row in self.rows) + 16
-        column = max(self.LABEL, min(longest, int(self.width() * 0.55)))
+        column = max(self.LABEL, min(longest, int(self.width() * 0.65)))
         plot = max(self.width() - column - self.RIGHT, 1)
         for index, (label, segments, _tip, text) in enumerate(self.rows):
             top = index * self.ROW
