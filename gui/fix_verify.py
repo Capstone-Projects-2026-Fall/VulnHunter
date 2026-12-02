@@ -12,7 +12,11 @@ The run therefore tells the skill which finding to fix and not to ask
 questions, runs with ``--dangerously-skip-permissions`` and ``--add-dir``
 for the skill folder (in print mode there is nobody to answer permission
 prompts), and is only marked fixed when there is evidence of a change:
-a changed file, a new ``vulnfix-*`` branch, or ``.vulnhunter-fix/work.json``.
+a tracked file changed, HEAD moved, a new ``vulnfix-*`` or
+``vulnfix/`` branch, or ``.vulnhunter-fix/work.json``.  Untracked files
+do not count: the scan results folder is untracked inside the checkout,
+so it made every run look like a fix.  The run is told to fix only the
+clicked finding, locally with no delivery, and not to ask questions.
 An exit code of 0 on its own is not success, a model that politely asks
 a question and exits also returns 0.
 
@@ -74,14 +78,35 @@ def is_phase_boundary(line: str) -> bool:
     return bool(PHASE_COMPLETE_RE.search(line or ""))
 
 
-def fix_evidence(cwd) -> bool:
+def git_head(cwd):
+    """Current HEAD commit in ``cwd``, or None when there is none."""
+    if not cwd:
+        return None
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode == 0 and out.stdout.strip():
+        return out.stdout.strip()
+    return None
+
+
+def fix_evidence(cwd, head_before=None) -> bool:
     """True when the checkout shows a fix actually happened.
 
     Evidence is a ``.vulnhunter-fix/work.json`` file (the skill writes
-    it when it parses findings), a non-empty ``git status --porcelain``
-    in the checkout, or a new ``vulnfix-*`` branch.  A git command that
-    fails (not a repo, git missing) counts as no evidence, never as an
-    error: the caller reports "no changes were made" instead.
+    it when it parses findings), a tracked file changed, HEAD having
+    moved since ``head_before`` (a fully committed fix leaves status
+    clean again), or a new ``vulnfix-*`` or ``vulnfix/`` branch.
+    Untracked files do not count: the scan results folder
+    (``*_VULNHUNT_RESULTS_*``) is untracked inside the checkout, so a
+    plain ``git status --porcelain`` was true before Fix ever ran.
+    A git command that fails (not a repo, git missing) counts as no
+    evidence, never as an error: the caller reports "no changes were
+    made" instead.
     """
     if not cwd:
         return False
@@ -93,13 +118,30 @@ def fix_evidence(cwd) -> bool:
         return True
     if work.is_dir() and any(work.rglob("*")):
         return True
-    for args in (
-        ["git", "-C", str(base), "status", "--porcelain"],
-        ["git", "-C", str(base), "branch", "--list", "vulnfix-*"],
-    ):
+    if head_before:
+        head = git_head(base)
+        if head and head != head_before:
+            return True
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(base), "status", "--porcelain",
+             "--untracked-files=no"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        out = None
+    if out is not None and out.returncode == 0:
+        lines = [
+            line for line in out.stdout.splitlines()
+            if "_VULNHUNT_RESULTS_" not in line
+        ]
+        if any(line.strip() for line in lines):
+            return True
+    for pattern in ("vulnfix-*", "vulnfix/*"):
         try:
             out = subprocess.run(
-                args, capture_output=True, text=True, timeout=10
+                ["git", "-C", str(base), "branch", "--list", pattern],
+                capture_output=True, text=True, timeout=10,
             )
         except (OSError, subprocess.TimeoutExpired):
             continue
@@ -173,9 +215,13 @@ def build_fix_command(results_dir, model_id, provider="claude", claude=None,
     the extra directory its files and scripts are out of scope).  This
     lets the agent edit, run Bash, git and gh without prompting, inside
     a disposable clone only.  ``finding_id`` appends prompt text telling
-    the skill to fix only that finding and not to ask questions: in
-    print mode AskUserQuestion cannot be answered, and without a finding
-    the skill stops to ask which of the findings to fix.
+    the skill to fix only that finding, locally with no delivery, and
+    not to ask questions: in print mode AskUserQuestion cannot be
+    answered, and without a finding the skill stops to ask which of the
+    findings to fix, and without a delivery choice it stops to ask
+    whether to push a pull request to the public repo it was cloned
+    from.  The caller also sets ``RESULTS_PATH`` in the Fix env, so
+    dispatch sees the local results folder directly.
     """
     if provider != "claude":
         raise ValueError(
@@ -213,7 +259,15 @@ def build_fix_command(results_dir, model_id, provider="claude", claude=None,
     if finding:
         command.append(
             f"Fix only {finding} from {results}; proceed through all "
-            "phases without asking questions and do not use AskUserQuestion."
+            "phases without asking questions and do not use AskUserQuestion. "
+            "Run locally with no delivery: do the full test-first cycle "
+            "(exploit demo, failing test, fix, passing test) on a local "
+            "branch in this checkout. Do not push to origin, do not open "
+            "a pull request, do not fork, do not create GitHub issues, "
+            "and do not ask about delivery. The selection is "
+            f"{finding}; do not ask which findings or clusters to fix. "
+            "Do not pause at phase boundaries; proceed through all "
+            "phases and report at the end."
         )
     return command
 

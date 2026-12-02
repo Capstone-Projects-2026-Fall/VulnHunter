@@ -1680,6 +1680,7 @@ class FindingPanel(QFrame):
         self._fix_thread = None
         self._verify_thread = None
         self._fix_cwd = None
+        self._fix_head_before = None
         self._fix_log_lines = []
         self._verify_log_lines = []
         # Injectables for tests (live_scan-style): factories, preflights
@@ -1990,7 +1991,9 @@ class FindingPanel(QFrame):
     def _on_fix_done(self, ok, message, findings, lines):
         self._fix_thread = None
         self.accept_btn.setText("Accept fix")
-        if ok and fix_verify.fix_evidence(self._fix_cwd):
+        if ok and fix_verify.fix_evidence(
+            self._fix_cwd, self._fix_head_before
+        ):
             self.finding.status = "Fix accepted"
             self._note(f"{self.FIX_ACCEPTED_NOTE} ({message})")
         elif ok:
@@ -2026,6 +2029,10 @@ class FindingPanel(QFrame):
             env = agent_scan.build_env(
                 provider, ctx["api_key"], model_id, ctx.get("base_url", "")
             )
+            # Dispatch sees the local results folder directly, in-place
+            # mode, with no target repo to fork or push to.
+            env["RESULTS_PATH"] = results
+            env["TARGET_REPO"] = ""
             factory = self.fix_command_factory or fix_verify.build_fix_command
             try:
                 command = factory(
@@ -2041,6 +2048,7 @@ class FindingPanel(QFrame):
         clone_dir = ctx.get("clone_dir") or str(Path(results).parent)
         cwd = fix_verify.checkout_dir(clone_dir)
         self._fix_cwd = str(cwd)
+        self._fix_head_before = fix_verify.git_head(cwd)
         self._fix_log_lines = []
         self.run_log.clear()
         self._show_log()

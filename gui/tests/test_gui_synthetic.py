@@ -642,11 +642,20 @@ def test_accept_fix_then_verify(qapp, tmp_path):
     panel.preflight_verify = lambda: None
     panel.fix_command_factory = lambda results_dir, model_id, provider="claude": [sys.executable, str(script), str(tmp_path)]
     panel.verify_command_factory = lambda issue_url, model_id, scratch_dir: [sys.executable, str(script), str(tmp_path)]
-    # Evidence the fix changed something: a changed file in the checkout,
-    # as a real fix would leave. Exit 0 alone is not accepted any more.
+    # Evidence the fix changed something: a tracked file changed in the
+    # checkout, as a real fix would leave. Exit 0 alone is not accepted
+    # any more, and an untracked file does not count either.
     import subprocess
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / "fixed.py").write_text("# fixed\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "fixed.py"],
+                   check=True)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "-c", "user.email=test@example.com",
+         "-c", "user.name=Test", "commit", "-qm", "init"],
+        check=True,
+    )
+    (tmp_path / "fixed.py").write_text("# fixed v2\n")
     panel.accept_btn.click()
     assert wait_until(lambda: finding.status == "Fix accepted"), panel.action_note.text()
     assert table_column(page, 4)[page._rows.index(finding)] == "Fix accepted"

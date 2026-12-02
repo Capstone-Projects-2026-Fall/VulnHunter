@@ -30,7 +30,8 @@ import json, os, pathlib, sys, time
 mode, work = sys.argv[1], pathlib.Path(sys.argv[2])
 print("starting " + mode, flush=True)
 names = ["DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY",
-         "VULNHUNT_ANTHROPIC_AUTH_MODE", "VULNHUNT_ANTHROPIC_MODEL"]
+         "VULNHUNT_ANTHROPIC_AUTH_MODE", "VULNHUNT_ANTHROPIC_MODEL",
+         "RESULTS_PATH", "TARGET_REPO"]
 (work / "env.json").write_text(
     json.dumps({n: os.environ.get(n) for n in names}))
 (work / "argv.json").write_text(json.dumps(sys.argv))
@@ -136,6 +137,12 @@ def test_build_fix_command_with_finding_id(tmp_path):
     assert cmd[-1].startswith("Fix only VULN-001 from ")
     assert "without asking questions" in cmd[-1]
     assert "AskUserQuestion" in cmd[-1]
+    assert "Run locally with no delivery" in cmd[-1]
+    assert "Do not push to origin" in cmd[-1]
+    assert "do not open a pull request" in cmd[-1]
+    assert "do not fork" in cmd[-1]
+    assert "The selection is VULN-001" in cmd[-1]
+    assert "Do not pause at phase boundaries" in cmd[-1]
     assert "SECRET" not in " ".join(cmd)
 
 
@@ -271,12 +278,73 @@ def test_fix_evidence_work_json(tmp_path):
     assert fix_verify.fix_evidence(tmp_path)
 
 
-def test_fix_evidence_git_status(tmp_path):
+def _commit_tracked_file(tmp_path, name="fixed.py"):
+    """A tracked, committed file in ``tmp_path``; returns its path."""
     import subprocess
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    path = tmp_path / name
+    path.write_text("# fixed\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", name], check=True)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "-c", "user.email=test@example.com",
+         "-c", "user.name=Test", "commit", "-qm", "init"],
+        check=True,
+    )
+    return path
+
+
+def test_fix_evidence_git_status(tmp_path):
+    path = _commit_tracked_file(tmp_path)
     assert not fix_verify.fix_evidence(tmp_path)
-    (tmp_path / "fixed.py").write_text("# fixed\n")
+    # An untracked file alone is not evidence: the live scan results
+    # folder is untracked inside the checkout and made every run
+    # look like a fix on Dec 1, 2026.
+    (tmp_path / "other.py").write_text("# other\n")
+    assert not fix_verify.fix_evidence(tmp_path)
+    path.write_text("# fixed v2\n")
     assert fix_verify.fix_evidence(tmp_path)
+
+
+def test_fix_evidence_untracked_results_folder_not_evidence(tmp_path):
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    results = (
+        tmp_path
+        / "NodeGoat_VULNHUNT_RESULTS_model4_2026-12-01-231332"
+    )
+    results.mkdir()
+    (results / "report.md").write_text("# results\n")
+    assert not fix_verify.fix_evidence(tmp_path)
+
+
+def test_fix_evidence_vulnfix_slash_branch(tmp_path):
+    import subprocess
+    _commit_tracked_file(tmp_path)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "checkout", "-qb",
+         "vulnfix/plaintext-password-storage"],
+        check=True,
+    )
+    assert fix_verify.fix_evidence(tmp_path)
+
+
+def test_fix_evidence_head_changed(tmp_path):
+    import subprocess
+    path = _commit_tracked_file(tmp_path)
+    before = fix_verify.git_head(tmp_path)
+    assert before
+    assert not fix_verify.fix_evidence(tmp_path, before)
+    path.write_text("# fixed v2\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "fixed.py"],
+                   check=True)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "-c", "user.email=test@example.com",
+         "-c", "user.name=Test", "commit", "-qm", "fix"],
+        check=True,
+    )
+    assert fix_verify.fix_evidence(tmp_path, before)
+    assert not fix_verify.fix_evidence(
+        tmp_path, fix_verify.git_head(tmp_path))
 
 
 def test_checkout_dir(tmp_path):
@@ -501,11 +569,10 @@ def test_fix_starts_right_command_and_marks_fix_accepted(
     finding = copy.deepcopy(SAMPLE_FINDINGS[0])
     finding.status = "Open"
     finding.issue = 0  # live-scan finding: no GitHub issue URL
-    # Evidence the skill actually changed something: a changed file in
-    # the checkout, as a real fix would leave.
-    import subprocess
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    (tmp_path / "fixed.py").write_text("# fixed\n")
+    # Evidence the skill actually changed something: a tracked file
+    # changed in the checkout, as a real fix would leave. An untracked
+    # file does not count any more.
+    _commit_tracked_file(tmp_path).write_text("# fixed v2\n")
     panel = make_panel(finding, context(tmp_path), fake_runner, "ok", tmp_path)
     panel.accept_btn.click()
     assert wait_until(lambda: finding.status == "Fix accepted"), (
@@ -516,6 +583,8 @@ def test_fix_starts_right_command_and_marks_fix_accepted(
     assert "SECRET-KEY" not in " ".join(argv)
     env = json.loads((tmp_path / "env.json").read_text())
     assert env["ANTHROPIC_API_KEY"] == "SECRET-KEY"
+    assert env["RESULTS_PATH"] == str(tmp_path / "results")
+    assert env["TARGET_REPO"] == ""
     assert not panel.accept_btn.isEnabled()
     # No issue URL for a live-scan finding, so Verify stays disabled.
     assert not panel.verify_btn.isEnabled()
@@ -525,9 +594,7 @@ def test_fix_starts_right_command_and_marks_fix_accepted(
 def test_fix_passes_finding_id_to_command(app, fake_runner, tmp_path):
     finding = copy.deepcopy(SAMPLE_FINDINGS[0])
     finding.status = "Open"
-    import subprocess
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    (tmp_path / "fixed.py").write_text("# fixed\n")
+    _commit_tracked_file(tmp_path).write_text("# fixed v2\n")
     panel = make_panel(finding, context(tmp_path), fake_runner, "ok", tmp_path)
     seen = {}
     panel.fix_command_factory = (
@@ -555,13 +622,11 @@ def test_fix_exit_zero_no_changes_is_not_accepted(app, fake_runner, tmp_path):
 def test_fix_exit_zero_with_changed_file_is_accepted(
     app, fake_runner, tmp_path
 ):
-    import subprocess
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     finding = copy.deepcopy(SAMPLE_FINDINGS[0])
     finding.status = "Open"
     panel = make_panel(finding, context(tmp_path), fake_runner, "ok", tmp_path)
-    # A changed file in the checkout, as a real fix would leave.
-    (tmp_path / "fixed.py").write_text("# fixed\n")
+    # A tracked file changed in the checkout, as a real fix would leave.
+    _commit_tracked_file(tmp_path).write_text("# fixed v2\n")
     panel.accept_btn.click()
     assert wait_until(lambda: finding.status == "Fix accepted"), (
         "fix did not finish: " + panel.action_note.text()
@@ -658,9 +723,7 @@ def test_verify_before_fix_does_not_start(app, fake_runner, tmp_path):
 def test_fix_phase_pause_asks_operator(app, fake_runner, tmp_path):
     finding = copy.deepcopy(SAMPLE_FINDINGS[0])
     finding.status = "Open"
-    import subprocess
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    (tmp_path / "fixed.py").write_text("# fixed\n")
+    _commit_tracked_file(tmp_path).write_text("# fixed v2\n")
     panel = make_panel(finding, context(tmp_path), fake_runner, "pause", tmp_path)
     asked = []
     panel.phase_dialog = lambda line: asked.append(line) or True
