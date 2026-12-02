@@ -2033,6 +2033,9 @@ class FindingPanel(QFrame):
             # mode, with no target repo to fork or push to.
             env["RESULTS_PATH"] = results
             env["TARGET_REPO"] = ""
+            # The skill calls python3 everywhere; on Windows that name
+            # is a Store alias, so put the real python3 shim first.
+            env = fix_verify.add_python3_shim_to_env(env)
             factory = self.fix_command_factory or fix_verify.build_fix_command
             try:
                 command = factory(

@@ -10,6 +10,7 @@ went through the environment only and never appeared on the command line.
 import copy
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -151,6 +152,81 @@ def test_build_fix_command_without_finding_id_has_no_prompt(tmp_path):
         str(tmp_path / "results"), "claude-opus-5-5", claude="claude"
     )
     assert cmd[-1] == str(tmp_path / "results")
+
+
+def test_build_fix_command_prompt_skips_version_check(tmp_path):
+    cmd = fix_verify.build_fix_command(
+        str(tmp_path / "results"), "claude-opus-5-5",
+        claude="claude", finding_id="VULN-001",
+    )
+    prompt = cmd[-1]
+    assert "Skip the upstream version check (Step 0b)" in prompt
+    assert "treat this checkout as the source of truth" in prompt
+    assert "proceed from preflight" in prompt
+    assert "Run locally with no delivery" in prompt
+    # Local only: no fork-delivery instruction, no re-pointing origin.
+    assert "deliver the PR to" not in prompt.lower()
+    assert "set-url origin" not in prompt.lower()
+    assert "your fork" not in prompt.lower()
+    assert "point 'origin'" not in prompt.lower()
+
+
+# --- python3 shim (Windows Store alias, not real Python) -------------------
+
+def test_python3_shim_creates_executable(tmp_path):
+    import subprocess
+    shim_dir = fix_verify.python3_shim_dir(
+        python=sys.executable, home=tmp_path)
+    assert shim_dir is not None
+    target = shim_dir / fix_verify.python3_shim_name()
+    assert target.is_file()
+    assert shutil.which(
+        fix_verify.python3_shim_name(), path=str(shim_dir)) is not None
+    out = subprocess.run(
+        [str(target), "--version"], capture_output=True, text=True,
+        timeout=10)
+    assert out.returncode == 0
+    # Idempotent: a second call reuses the shim.
+    assert fix_verify.python3_shim_dir(
+        python=sys.executable, home=tmp_path) == shim_dir
+
+
+def test_add_python3_shim_to_env_prepends_path(tmp_path):
+    env = fix_verify.add_python3_shim_to_env(
+        {"PATH": "/usr/bin"}, python=sys.executable, home=tmp_path)
+    shim_dir = str(tmp_path / ".vulnhunter_gui" / "bin")
+    assert env["PATH"].startswith(shim_dir + os.pathsep)
+    assert env["PATH"].endswith("/usr/bin")
+
+
+def test_preflight_fix_fails_when_python3_missing_and_shim_fails(
+    monkeypatch, tmp_path
+):
+    def fake_which(name):
+        if name == "claude":
+            return "/usr/bin/claude"
+        if name == "gh":
+            return "/usr/bin/gh"
+        return None
+    monkeypatch.setattr(fix_verify.shutil, "which", fake_which)
+    monkeypatch.setattr(fix_verify, "python3_shim_dir", lambda **k: None)
+    problem = fix_verify.preflight_fix(home=tmp_path)
+    assert problem and "python3" in problem
+
+
+def test_preflight_fix_passes_with_python3_shim(monkeypatch, tmp_path):
+    def fake_which(name):
+        if name == "claude":
+            return "/usr/bin/claude"
+        if name == "gh":
+            return "/usr/bin/gh"
+        return None
+    monkeypatch.setattr(fix_verify.shutil, "which", fake_which)
+    assert fix_verify.preflight_fix(
+        python=sys.executable, home=tmp_path) is None
+    shim = (tmp_path / ".vulnhunter_gui" / "bin"
+            / fix_verify.python3_shim_name())
+    assert shim.is_file()
 
 
 def test_build_fix_command_rejects_deepseek(tmp_path):
@@ -362,13 +438,15 @@ def test_preflight_fix_missing_claude(monkeypatch):
     assert problem and "Claude Code CLI" in problem
 
 
-def test_preflight_fix_passes_with_cmd_wrapper(monkeypatch):
+def test_preflight_fix_passes_with_cmd_wrapper(monkeypatch, tmp_path):
     monkeypatch.setattr(fix_verify.sys, "platform", "win32")
     monkeypatch.setattr(
         fix_verify.shutil, "which",
         lambda name: CMD_PATH if name == "claude" else r"C:\Program Files\GitHub CLI\gh.exe",
     )
-    assert fix_verify.preflight_fix() is None
+    # On Windows preflight ensures the python3 shim; keep it in tmp.
+    assert fix_verify.preflight_fix(
+        python=sys.executable, home=tmp_path) is None
 
 
 def test_preflight_verify_uses_agent_preflight(monkeypatch):

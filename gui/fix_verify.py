@@ -35,6 +35,7 @@ the threads with a fake script, the same way test_agent_scan.py does.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -192,6 +193,54 @@ def resolve_claude_command():
     return [path]
 
 
+def python3_shim_name():
+    """The python3 executable name on this platform."""
+    return "python3.exe" if sys.platform == "win32" else "python3"
+
+
+def python3_shim_dir(python=None, home=None):
+    """Ensure a real ``python3`` executable exists, return its folder.
+
+    The skill calls ``python3`` in about 30 places (preflight and every
+    later phase), but Windows Python ships only ``python.exe`` and the
+    ``python3`` name on Taha's machine is a Windows Store alias that
+    opens the Store instead of running Python.  This creates a shim
+    under ``~/.vulnhunter_gui/bin`` by hard-linking (or copying) the
+    current Python executable to ``python3`` / ``python3.exe``, so the
+    Fix subprocess can find a real ``python3`` on its PATH.  The shim
+    is for Fix only, inside the user's own home folder, and is
+    idempotent: an existing shim file is reused.  Returns the folder
+    Path, or None when the shim could not be created.
+    """
+    base = (Path(home) if home else Path.home()) / ".vulnhunter_gui" / "bin"
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    target = base / python3_shim_name()
+    if target.is_file():
+        return base
+    src = Path(python or sys.executable)
+    try:
+        try:
+            os.link(src, target)
+        except OSError:
+            shutil.copy2(src, target)
+    except OSError:
+        return None
+    return base if target.is_file() else None
+
+
+def add_python3_shim_to_env(env, python=None, home=None):
+    """Return a copy of ``env`` with the python3 shim dir first on PATH."""
+    new_env = dict(env or {})
+    shim_dir = python3_shim_dir(python=python, home=home)
+    if shim_dir is not None:
+        path = new_env.get("PATH", os.environ.get("PATH", ""))
+        new_env["PATH"] = str(shim_dir) + os.pathsep + path if path else str(shim_dir)
+    return new_env
+
+
 def build_fix_command(results_dir, model_id, provider="claude", claude=None,
                       finding_id=None):
     """Command that runs the /vulnhunter-fix skill on a results folder.
@@ -267,7 +316,9 @@ def build_fix_command(results_dir, model_id, provider="claude", claude=None,
             "and do not ask about delivery. The selection is "
             f"{finding}; do not ask which findings or clusters to fix. "
             "Do not pause at phase boundaries; proceed through all "
-            "phases and report at the end."
+            "phases and report at the end. Skip the upstream version "
+            "check (Step 0b); treat this checkout as the source of "
+            "truth and proceed from preflight."
         )
     return command
 
@@ -307,8 +358,17 @@ def build_verify_command(issue_url, model_id, scratch_dir, python=None):
     ]
 
 
-def preflight_fix(python=None):
-    """Check the machine can run a fix, or return why it cannot."""
+def preflight_fix(python=None, home=None):
+    """Check the machine can run a fix, or return why it cannot.
+
+    Besides the skill file, Claude Code and ``gh``, this checks that a
+    real ``python3`` is available: the skill calls ``python3`` in
+    about 30 places, and on Windows that name is a Store alias, not
+    Python.  On Windows a python3 shim is always ensured; elsewhere
+    one is ensured only when no ``python3`` is on PATH.  Failing here
+    costs nothing, a failed preflight inside the run would cost a
+    Claude call.
+    """
     if getattr(sys, "frozen", False):
         return (
             "Fix cannot run from the packaged app yet: the Claude Code "
@@ -327,6 +387,14 @@ def preflight_fix(python=None):
             "The GitHub CLI ('gh') was not found on PATH. /vulnhunter-fix "
             "needs 'gh' to read issues and open pull requests."
         )
+    if sys.platform == "win32" or shutil.which("python3") is None:
+        if python3_shim_dir(python=python, home=home) is None:
+            return (
+                "A real 'python3' was not found and the python3 shim "
+                "could not be created. The /vulnhunter-fix skill calls "
+                "'python3' for preflight and every phase, so Fix cannot "
+                "run until Python is on PATH."
+            )
     return None
 
 
