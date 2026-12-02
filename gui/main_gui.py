@@ -154,7 +154,7 @@ QLabel#statsTitle { font-size: 30px; font-weight: 600; }
 QLabel#cardValue { font-size: 30px; font-weight: 600; }
 QPushButton#home {
     background: transparent; border: 0; color: #E6EEF8; font-size: 28px;
-    font-weight: 700; padding: 0 8px; text-align: left; min-height: 48px;
+    font-weight: 700; padding: 0 8px; text-align: center; min-height: 48px;
 }
 QPushButton#backNavigation, QPushButton#forwardNavigation {
     background: transparent; border: 0; color: #E6EEF8;
@@ -368,6 +368,23 @@ class SortHeader(QHeaderView):
         painter.setBrush(QColor("#7CC4FF") if order is not None else QColor("#3E5677"))
         painter.drawPath(arrow)
         painter.restore()
+
+
+def fit_columns(table, columns, stretch_min=260):
+    """Give fixed-width columns their preferred width, shrinking them toward their minimum when the table is narrow,
+    so the stretching column (the finding's title) always keeps at least `stretch_min` pixels.
+
+    columns: {column: (preferred width, minimum width)}."""
+    available = table.viewport().width()
+    preferred = sum(p for p, _m in columns.values())
+    minimum = sum(m for _p, m in columns.values())
+    room = available - stretch_min
+    if room >= preferred or preferred == minimum:
+        share = 1.0
+    else:
+        share = max(0.0, (room - minimum) / (preferred - minimum))
+    for column, (p, m) in columns.items():
+        table.setColumnWidth(column, int(m + (p - m) * share))
 
 
 def make_table(headers, sortable=()):
@@ -1798,6 +1815,9 @@ class HistoryPage(QWidget):
     HEADERS = ["Repository", "Model", "Mode", "Date", "Findings", "Tokens", "Duration", ""]
     TRASH_COLUMN = 7
 
+    COLUMN_FIT = {1: (180, 130), 2: (140, 100), 3: (170, 130), 4: (145, 100), 5: (130, 90), 6: (145, 100),
+                  7: (56, 56)}
+
     def __init__(self):
         super().__init__()
         self.title = QLabel("Scan History", self)  # the Findings page title covers it; kept for the window title
@@ -1968,6 +1988,7 @@ class HistoryPage(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        fit_columns(self.table, self.COLUMN_FIT)
         self.table.resizeRowsToContents()
 
     @staticmethod
@@ -2118,6 +2139,8 @@ class FindingsPage(QWidget):
     TABS = ("All findings", "Scan runs")
     COLUMNS = ("ID", "Severity", "Finding", "Repository", "Location", "Status")
     SORT_FIELDS = ("id", "severity", "title", "repo", "location", "status")
+
+    COLUMN_FIT = {0: (130, 100), 1: (130, 104), 3: (250, 150), 4: (290, 170), 5: (140, 104)}
 
     def __init__(self, history_page):
         super().__init__()
@@ -2344,6 +2367,7 @@ class FindingsPage(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        fit_columns(self.table, self.COLUMN_FIT)
         self.table.resizeRowsToContents()
 
 
@@ -3373,6 +3397,7 @@ class ScanPage(QWidget):
     api_key_needed = pyqtSignal()  # a live scan needs a key: open the API settings
     live_state_changed = pyqtSignal(bool)  # a live scan started (True) or ended (False)
     SIDE_WIDTH = 300
+    COLUMN_FIT = {0: (130, 100), 1: (130, 104), 3: (320, 160), 4: (140, 104)}
     SORT_FIELDS = ("id", "severity", "title", "location", "status")
 
     def __init__(self, sample_findings, sample_output):
@@ -3593,6 +3618,7 @@ class ScanPage(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        fit_columns(self.table, self.COLUMN_FIT, stretch_min=200)
         self._resize_rows()
 
     CHART_WIDE_WIDTH = 560
@@ -4165,19 +4191,32 @@ class MainWindow(QMainWindow):
         self.theme_button.setObjectName("iconButton")
         self.theme_button.setCursor(Qt.PointingHandCursor)
         self.theme_button.clicked.connect(self.toggle_theme)
+        centred = Qt.AlignVCenter  # small pills keep their own height instead of filling the bar
+        # Left and right clusters get equal stretch, so the logo stays in the exact centre of the bar.
+        left = QWidget()
+        left_row = QHBoxLayout(left)
+        left_row.setContentsMargins(0, 0, 0, 0)
+        left_row.setSpacing(12)
+        left_row.addWidget(self.sample_tag, 0, centred)
+        left_row.addWidget(self.search, 1, centred)
+        left_row.addWidget(self.new_scan_button, 0, centred)
+        right = QWidget()
+        right_row = QHBoxLayout(right)
+        right_row.setContentsMargins(0, 0, 0, 0)
+        right_row.setSpacing(12)
+        right_row.addStretch()
+        right_row.addWidget(self.status_pill, 0, centred)
+        right_row.addWidget(self.theme_button, 0, centred)
+        right_row.addWidget(self.help_button, 0, centred)
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(16, 0, 16, 0)
-        header_layout.setSpacing(12)
-        centred = Qt.AlignVCenter  # small pills keep their own height instead of filling the bar
+        header_layout.setSpacing(24)
+        for side_widget in (left, right):  # both sides take exactly half of what is left, whatever they hold
+            side_widget.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.search.setMinimumWidth(160)
+        header_layout.addWidget(left, 1)
         header_layout.addWidget(home, 0, centred)
-        header_layout.addWidget(self.sample_tag, 0, centred)
-        header_layout.addSpacing(24)
-        header_layout.addWidget(self.search, 1, centred)
-        header_layout.addWidget(self.new_scan_button, 0, centred)
-        header_layout.addStretch()
-        header_layout.addWidget(self.status_pill, 0, centred)
-        header_layout.addWidget(self.theme_button, 0, centred)
-        header_layout.addWidget(self.help_button, 0, centred)
+        header_layout.addWidget(right, 1)
         self.header_layout = header_layout
 
         # Sidebar, like Jira's: the places, then each repository.

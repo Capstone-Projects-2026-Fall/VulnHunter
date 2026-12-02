@@ -177,3 +177,15 @@ def test_accepted_and_verified_findings_keep_their_status_after_a_restart(qapp, 
     latest = again.history[gui.latest_scan_indexes(again.history)[repo]]
     assert next(f for f in latest.findings if f.id == finding_id).status == "Verified"
     assert finding_id not in [row.title.text().split()[0] for row in again.home_page.rows_shown()]
+
+
+def test_the_logo_sits_in_the_centre_of_the_top_bar(qapp, tmp_path):
+    window = MainWindow(settings=QSettings(str(tmp_path / "c.ini"), QSettings.IniFormat))
+    for width in (1300, 1917):
+        window.resize(width, 900)
+        window.show()
+        qapp.processEvents()
+        logo = window.home_button
+        centre = logo.mapTo(window, logo.rect().center()).x()
+        assert abs(centre - window.width() / 2) <= 4, (width, centre)
+    window.close()
