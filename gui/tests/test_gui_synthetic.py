@@ -432,8 +432,8 @@ def test_demo_scan_shows_no_usage_figures(qapp):
 # Home page text size
 
 def test_home_page_text_is_larger_than_the_base_font():
-    assert "#homeHeading { font-size: 42px" in gui.HOME_QSS
-    assert "#cardTitle { font-size: 22px" in gui.HOME_QSS
+    assert "#homeHeading { font-size: 34px" in gui.HOME_QSS
+    assert "#homeCardTitle { font-size: 18px" in gui.HOME_QSS
 
 
 def test_home_page_widgets_use_the_sized_object_names(qapp):
@@ -896,24 +896,10 @@ def test_banner_follows_the_saved_choice_only_when_asked(qapp, tmp_path):
 
 # Home page
 
-def test_home_page_greeting_and_new_scan_above_the_cards(qapp):
-    home = gui.HomePage()
-    heading = home.findChild(gui.QLabel, "homeHeading")
-    assert heading.text() == "Welcome back, dev"
-    cards = home.findChildren(gui.ModuleCard)
-    assert [c.findChild(gui.QLabel, "cardTitle").text() for c in cards] == ["Findings", "Reports"]
-
-    home.resize(1200, 800)
-    home.show()
-    qapp.processEvents()
-    assert home.new_scan_btn.geometry().bottom() < min(c.geometry().top() for c in cards)
-    home.close()
-
-
 def test_home_page_has_no_api_card_or_dashboard(qapp):
     home = gui.HomePage()
     texts = {label.text() for label in home.findChildren(gui.QLabel)}
-    assert "API Connector" not in texts and "Dashboard" not in texts
+    assert "API Connector" not in texts
     assert "Stats" not in texts
 
 
@@ -921,12 +907,16 @@ def test_home_buttons_emit_their_signals(qapp):
     home = gui.HomePage()
     got = []
     home.new_scan_requested.connect(lambda: got.append("new"))
+    home.import_requested.connect(lambda: got.append("import"))
     home.findings_requested.connect(lambda: got.append("findings"))
     home.reports_requested.connect(lambda: got.append("reports"))
+    home.status_requested.connect(got.append)
     home.new_scan_btn.click()
-    for card in home.findChildren(gui.ModuleCard):
-        card.click()
-    assert got == ["new", "findings", "reports"]
+    home.import_btn.click()
+    home.all_findings_link.click()
+    home.reports_link.click()
+    home.count_cards["Disputed"].clicked.emit()
+    assert got == ["new", "import", "findings", "reports", "Disputed"]
 
 
 # Scan History
