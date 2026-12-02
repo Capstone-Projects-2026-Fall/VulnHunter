@@ -189,3 +189,46 @@ def test_the_logo_sits_in_the_centre_of_the_top_bar(qapp, tmp_path):
         centre = logo.mapTo(window, logo.rect().center()).x()
         assert abs(centre - window.width() / 2) <= 4, (width, centre)
     window.close()
+
+
+def test_a_new_user_starts_empty_and_can_try_sample_data(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(gui, "SAMPLES_BY_DEFAULT", False)  # a real first launch
+    ini = str(tmp_path / "new.ini")
+    window = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
+    assert window.history == [] and window.repo_nav == {} and window.sample_tag.isHidden()
+    window.findings_page.refresh(window.history)
+    assert window.findings_page.empty.text().startswith("No findings yet")
+    window.home_page.try_samples_btn.click()
+    assert len(window.history) == len(gui.SEED_HISTORY) and not window.sample_tag.isHidden()
+    assert window.repo_nav and window.home_page.rows_shown()
+    again = MainWindow(settings=QSettings(ini, QSettings.IniFormat))  # the choice is remembered
+    assert len(again.history) == len(gui.SEED_HISTORY)
+    again.open_help_menu()
+    assert again.help_actions["Sample data"].isChecked()
+    again.help_menu.close()
+    again.help_actions["Sample data"].trigger()  # and can be undone from the ? menu
+    assert again.history == [] and again.sample_tag.isHidden() and again.repo_nav == {}
+
+
+def test_removing_sample_data_keeps_your_own_scans(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(gui, "SAMPLES_BY_DEFAULT", False)
+    window = MainWindow(settings=QSettings(str(tmp_path / "mine.ini"), QSettings.IniFormat))
+    window.set_samples(True)
+    mine = scan("org/mine", [f("V-1", "Low", "Open")])
+    window.add_record(mine)
+    window.set_samples(False)
+    assert window.history == [mine]
+
+
+def test_the_help_menu_has_getting_started_shortcuts_samples_and_about(qapp, tmp_path):
+    window = MainWindow(settings=QSettings(str(tmp_path / "h.ini"), QSettings.IniFormat))
+    assert window.help_button.objectName() == window.theme_button.objectName() == "roundButton"
+    texts = [a.text() for a in window.help_menu.actions() if not a.isSeparator()]
+    assert texts == ["Getting started", "Keyboard shortcuts", "Show sample data", "About VulnHunter"]
+    window.help_button.click()
+    assert window.help_menu.isVisible()
+    window.help_menu.close()
+    # The boxes themselves are not opened here: Qt's message boxes crash under the offscreen test display
+    # (they open fine on a real one). Their content is checked instead.
+    keys = dict(window.SHORTCUTS)
+    assert "Ctrl + 0" in keys and "Ctrl + Left / Ctrl + Right" in keys

@@ -16,6 +16,13 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _sample_scans_on(monkeypatch):
+    """Most tests were written against the built-in sample scans, which a real first launch does not show."""
+    from gui import main_gui
+    monkeypatch.setattr(main_gui, "SAMPLES_BY_DEFAULT", True)
+
+
+@pytest.fixture(autouse=True)
 def _close_windows_after_each_test():
     """Close the windows a test made and stop them watching the app's events. Each main window watches every event
     in the app, so windows left listening by earlier tests make every later test slower and slower. They are not

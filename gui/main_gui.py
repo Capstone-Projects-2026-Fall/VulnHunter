@@ -46,6 +46,9 @@ from gui.data.mock_data import (
 )
 from gui.scan_worker import ScanWorker
 
+SAMPLES_KEY = "samples/shown"
+SAMPLES_BY_DEFAULT = False  # a new user starts with an empty workspace; the tests turn this on
+
 
 # ---------------------------------------------------------------- themes
 # The app is drawn in dark colors. Light mode maps each one to a light partner (Jira-like white, grey and blue),
@@ -185,6 +188,19 @@ QPushButton#iconButton {
     min-width: 36px; max-width: 36px;
 }
 QPushButton#iconButton:hover { color: #38BDF8; background: transparent; }
+QPushButton#roundButton {
+    background: transparent; border: 1px solid #2C4A73; border-radius: 18px; color: #9FB3CC; font-size: 18px;
+    padding: 0; min-width: 36px; max-width: 36px; min-height: 36px; max-height: 36px;
+}
+QPushButton#roundButton:hover { border-color: #38BDF8; color: #38BDF8; background: #13253F; }
+QPushButton#roundButton:pressed, QPushButton#roundButton[open="true"] {
+    background: #173553; border-color: #38BDF8; color: #7CC4FF;
+}
+QMenu { background: #13233C; border: 1px solid #223A5A; border-radius: 6px; padding: 4px 0; }
+QMenu::item { padding: 8px 24px 8px 16px; color: #E6EEF8; }
+QMenu::item:selected { background: #173553; color: #E6EEF8; }
+QMenu::separator { height: 1px; background: #223A5A; margin: 4px 0; }
+QMenu::indicator { width: 14px; height: 14px; margin-left: 6px; }
 QPushButton#trash { background: transparent; border: 0; border-radius: 3px; padding: 4px; }
 QPushButton#trash:hover { background: rgba(248, 113, 113, 0.18); }
 QPushButton#chip {
@@ -747,6 +763,7 @@ class HomePage(QWidget):
     repo_requested = pyqtSignal(str)  # show Findings for one repository
     finding_requested = pyqtSignal(int, str)  # index of the scan in the history, finding id
     record_requested = pyqtSignal(int)  # index of the scan in the history
+    samples_requested = pyqtSignal()  # load the invented sample scans to look around
     getting_started_closed = pyqtSignal()
     TABS = ("Needs review", "Worked on", "Disputed", "Scans")
     REPO_CARDS = 4
@@ -833,9 +850,14 @@ class HomePage(QWidget):
             card.clicked.connect(lambda r=repo: self.repo_requested.emit(r))
             self.repo_cards.addWidget(card, 1)
         if not latest:
-            none = QLabel("No repositories yet. Start a scan or import results.")
+            none = QLabel("No repositories yet. Start a scan, import results, or look around with sample data.")
             none.setObjectName("homeMuted")
             self.repo_cards.addWidget(none)
+            self.try_samples_btn = QPushButton("Try sample data")
+            self.try_samples_btn.setCursor(Qt.PointingHandCursor)
+            self.try_samples_btn.setToolTip("Load invented sample scans. Remove them any time from the ? menu.")
+            self.try_samples_btn.clicked.connect(self.samples_requested.emit)
+            self.repo_cards.addWidget(self.try_samples_btn)
         self.repo_cards.addStretch(1)
         self._fill_rows()
 
@@ -2258,7 +2280,7 @@ class FindingsPage(QWidget):
         self.empty = QLabel("No findings match these filters.")
         self.empty.setObjectName("muted")
         self.empty.setAlignment(Qt.AlignCenter)
-        note = QLabel("Sample data. Click a finding to open it in its scan. Click a column title to sort.")
+        note = QLabel("Click a finding to open it in its scan. Click a column title to sort.")
         note.setObjectName("muted")
 
         layout = QVBoxLayout(page)
@@ -2343,6 +2365,8 @@ class FindingsPage(QWidget):
                    reverse=self._sort_field is not None and self._sort_order == Qt.DescendingOrder)
         self._shown = shown
         self.board.set_entries(shown if board else [])
+        self.empty.setText("No findings match these filters." if self._entries else
+                           "No findings yet. Start a scan or import results to see them here.")
 
         self.table.setRowCount(len(shown))
         for row, (_index, repo_name_, f) in enumerate(shown):
@@ -2369,6 +2393,11 @@ class FindingsPage(QWidget):
         super().resizeEvent(event)
         fit_columns(self.table, self.COLUMN_FIT)
         self.table.resizeRowsToContents()
+
+
+def sample_copies():
+    """Fresh copies of the invented sample scans, so decisions never change the originals."""
+    return [replace(r, findings=[replace(f) for f in r.findings]) for r in SEED_HISTORY]
 
 
 def apply_decision(finding, decision, reason, note):
@@ -4111,8 +4140,12 @@ class MainWindow(QMainWindow):
             app.installEventFilter(self)
         screen = QApplication.primaryScreen().availableGeometry()
         self.resize(*default_window_size(screen.width(), screen.height()))
-        # Newest first; held in memory only. Copies, so decisions never change the sample data.
-        self.history = [replace(r, findings=[replace(f) for f in r.findings]) for r in SEED_HISTORY]
+        # Newest first. The invented sample scans are only there when asked for (Try sample data).
+        self.sample_records = []
+        self.history = []
+        if self.app_settings.value(SAMPLES_KEY, SAMPLES_BY_DEFAULT, type=bool):
+            self.sample_records = sample_copies()
+            self.history = list(self.sample_records)
         live_meta = load_live_meta(self.app_settings)
         for folder in reversed(load_import_folders(self.app_settings)):  # earlier imports and live scans come back
             try:
@@ -4183,12 +4216,22 @@ class MainWindow(QMainWindow):
         self.status_pill = StatusPill()
         self.status_pill.clicked.connect(self.show_api_settings)
         self.help_button = QPushButton("?")
-        self.help_button.setObjectName("iconButton")
+        self.help_button.setObjectName("roundButton")
         self.help_button.setCursor(Qt.PointingHandCursor)
-        self.help_button.setToolTip("Getting started")
-        self.help_button.clicked.connect(self.show_getting_started)
+        self.help_button.setToolTip("Help")
+        self.help_menu = QMenu(self)
+        self.help_actions = {
+            "Getting started": self.help_menu.addAction("Getting started", self.show_getting_started),
+            "Keyboard shortcuts": self.help_menu.addAction("Keyboard shortcuts", self.show_shortcuts),
+        }
+        self.help_menu.addSeparator()
+        self.help_actions["Sample data"] = self.help_menu.addAction("Show sample data", self.toggle_samples)
+        self.help_actions["Sample data"].setCheckable(True)
+        self.help_menu.addSeparator()
+        self.help_actions["About"] = self.help_menu.addAction("About VulnHunter", self.show_about)
+        self.help_button.clicked.connect(self.open_help_menu)
         self.theme_button = QPushButton()
-        self.theme_button.setObjectName("iconButton")
+        self.theme_button.setObjectName("roundButton")
         self.theme_button.setCursor(Qt.PointingHandCursor)
         self.theme_button.clicked.connect(self.toggle_theme)
         centred = Qt.AlignVCenter  # small pills keep their own height instead of filling the bar
@@ -4273,6 +4316,7 @@ class MainWindow(QMainWindow):
         self.home_page.repo_requested.connect(self.show_repo_findings)
         self.home_page.finding_requested.connect(self.open_finding)
         self.home_page.record_requested.connect(self.open_record)
+        self.home_page.samples_requested.connect(lambda: self.set_samples(True))
         self.findings_page.tabs.currentChanged.connect(lambda _i: self._sync_nav())
         for button in self.findings_page.view_buttons.values():
             button.clicked.connect(lambda _c=False: self._sync_nav())
@@ -4303,6 +4347,7 @@ class MainWindow(QMainWindow):
         self.home_page.set_data(self.history, self.activity)
         self._refresh_nav_repos()
         self._sync_nav()
+        self.sample_tag.setVisible(bool(self.sample_records))
         saved = self.app_settings.value(THEME_KEY, "dark", type=str)
         self.set_theme(saved if saved in ("dark", "light") else "dark", save=False)
 
@@ -4456,6 +4501,65 @@ class MainWindow(QMainWindow):
         # Clearing the key after a rejection goes back to the pulsing "not connected" state.
         if not text.strip() and self.status_pill.state() == "error":
             self.on_llm_disconnected()
+
+    def open_help_menu(self):
+        """Open the Help menu under the ? button (it does not block, so the window stays usable)."""
+        self.help_actions["Sample data"].setChecked(bool(self.sample_records))
+        below = self.help_button.mapToGlobal(QPoint(self.help_button.width() - self.help_menu.sizeHint().width(),
+                                                     self.help_button.height() + 4))
+        self.help_menu.popup(below)
+
+    SHORTCUTS = (("Ctrl + plus / Ctrl + minus", "Make everything bigger or smaller"), ("Ctrl + 0", "Back to normal size"),
+                 ("Ctrl + Left / Ctrl + Right", "Back and forward between pages"),
+                 ("Mouse back / forward buttons", "Back and forward between pages"),
+                 ("Enter in the search box", "Search every finding"),
+                 ("Right-click a column title", "Clear the sort"))
+
+    def show_shortcuts(self):
+        rows = "".join(f"<tr><td style='padding:4px 16px 4px 0'><b>{keys}</b></td><td>{what}</td></tr>"
+                       for keys, what in self.SHORTCUTS)
+        box = QMessageBox(self)
+        box.setWindowTitle("Keyboard shortcuts")
+        box.setTextFormat(Qt.RichText)
+        box.setText(f"<table>{rows}</table>")
+        box.setStandardButtons(QMessageBox.Close)
+        box.setWindowModality(Qt.NonModal)  # it never blocks the window
+        box.show()
+        return box
+
+    def show_about(self):
+        box = QMessageBox(self)
+        box.setWindowTitle("About VulnHunter")
+        box.setText("VulnHunter GUI\n\nA desktop view of Capital One's open-source VulnHunter: scan repositories, "
+                    "review every finding across them by status, and accept, dispute or verify fixes.\n\n"
+                    "Built by a Temple University capstone team. Live scans run the VulnHunter skills through "
+                    "Claude Code on this computer.")
+        box.setStandardButtons(QMessageBox.Close)
+        box.setWindowModality(Qt.NonModal)  # it never blocks the window
+        box.show()
+        return box
+
+    def toggle_samples(self):
+        self.set_samples(not self.sample_records)
+
+    def set_samples(self, show):
+        """Add or remove the invented sample scans, everywhere, and remember the choice."""
+        self.app_settings.setValue(SAMPLES_KEY, bool(show))
+        self.app_settings.sync()
+        if show and not self.sample_records:
+            self.sample_records = sample_copies()
+            for record in self.sample_records:
+                apply_disputes(self.app_settings, record.repo, record.findings)
+            self.history.extend(self.sample_records)  # older than anything the user scanned
+        elif not show and self.sample_records:
+            samples = {id(r) for r in self.sample_records}
+            self.history = [r for r in self.history if id(r) not in samples]
+            self.sample_records = []
+        self.sample_tag.setVisible(bool(self.sample_records))
+        self.history_page.refresh(self.history)
+        self.findings_page.refresh(self.history)
+        self.reports_page.set_history(self.history)
+        self._history_changed()
 
     def show_getting_started(self):
         """Go home and show the Getting started card again (the ? button)."""
@@ -4620,6 +4724,7 @@ class MainWindow(QMainWindow):
                 if meta.pop(source, None) is not None:
                     save_live_meta(self.app_settings, meta)
             self.log_event(activity.deleted_event(self.history[index]))
+            self.sample_records = [r for r in self.sample_records if r is not self.history[index]]
             del self.history[index]
             self.history_page.refresh(self.history)
             self.findings_page.refresh(self.history)

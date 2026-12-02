@@ -730,7 +730,7 @@ def test_header_has_sample_tag_status_pill_and_help_but_no_gear(qapp):
     window = MainWindow()
     assert window.sample_tag.text() == "Sample data"
     assert window.status_pill.state() == "off"
-    assert window.help_button.toolTip() == "Getting started"
+    assert window.help_button.toolTip() == "Help"
     assert not hasattr(window, "gear_button")
     assert window.stack.count() == 4  # home, findings (with scan runs), scan, reports; API settings are a popover
 
@@ -871,7 +871,7 @@ def test_getting_started_card_goes_away_once_and_stays_away(qapp, tmp_path):
     banner.close_btn.click()  # one click is enough
     assert banner.isHidden() and gui.reminder_hidden(settings)
     assert window.maybe_show_reminder() is False  # it stays away on the next launch
-    window.help_button.click()  # ... but the ? button brings it back
+    window.help_actions["Getting started"].trigger()  # ... but the ? menu brings it back
     assert not banner.isHidden()
 
 
@@ -1342,7 +1342,7 @@ def test_help_button_reopens_getting_started_even_when_it_was_turned_off(qapp, t
     assert banner.isHidden()
 
     window.show_history()
-    window.help_button.click()
+    window.help_actions["Getting started"].trigger()
     assert window.stack.currentIndex() == window.HOME
     assert not banner.isHidden()
     banner.close_btn.click()  # closing it again keeps it away from the next launch
