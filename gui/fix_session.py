@@ -7,12 +7,13 @@ the reply box opens. The window never holds the API key: it is only in the worke
 """
 import json
 import re
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from PyQt5.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, QUrl, pyqtSignal
+from PyQt5.QtCore import QProcess, QProcessEnvironment, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import (
     QButtonGroup, QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
@@ -105,6 +106,46 @@ def pr_info(repo, ref):
                 "state": str(data.get("state", ""))}
     except (ValueError, KeyError, TypeError):
         return f"Unexpected answer from gh for pull request {ref}."
+
+
+def clean_fix_files(repo):
+    """Delete <repo>/.vulnhunter-fix (the fix sessions' evidence, results and worktrees). Pull requests are not
+    affected. Its worktrees are removed through git first, so the repo's worktree list stays clean."""
+    repo = Path(repo)
+    folder = repo / ".vulnhunter-fix"
+    if not folder.is_dir():
+        return ""
+    code, out = _run(["git", "worktree", "list", "--porcelain"], repo, timeout=15)
+    inside = folder.resolve()
+    for block in out.split("\n\n") if code == 0 else []:
+        fields = dict(line.split(" ", 1) for line in block.splitlines() if " " in line)
+        path = Path(fields.get("worktree", "")).resolve()
+        if inside in path.parents:
+            _run(["git", "worktree", "remove", "--force", str(path)], repo, timeout=30)
+    try:
+        shutil.rmtree(folder)
+    except OSError as e:
+        return f"Could not delete {folder}: {e}"
+    _run(["git", "worktree", "prune"], repo, timeout=15)
+    return ""
+
+
+class PrStateChecker(QThread):
+    """Reads pull requests' states from GitHub (gh) off the UI thread. done({PR URL: "OPEN", "MERGED", "CLOSED"});
+    a PR that cannot be read is left out."""
+    done = pyqtSignal(object)
+
+    def __init__(self, repo, urls, parent=None):
+        super().__init__(parent)
+        self.repo, self.urls = str(repo), list(urls)
+
+    def run(self):
+        states = {}
+        for url in self.urls:
+            info = pr_info(self.repo, url)
+            if isinstance(info, dict) and info.get("state"):
+                states[url] = info["state"].upper()
+        self.done.emit(states)
 
 
 def checkout_pull_request(repo, number, branch):

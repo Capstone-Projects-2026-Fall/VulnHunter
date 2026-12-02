@@ -723,6 +723,46 @@ def test_fix_session_log_stays_in_its_window(qapp, fake_claude, target, tmp_path
     assert page.output.toPlainText() == log_before
 
 
+@pytest.mark.parametrize("state, expected", [("MERGED", ["Merged", "Merged"]), ("CLOSED", ["Open", "Verified"]),
+                                             ("OPEN", ["PR open", "Verified"])])
+def test_pr_state_is_checked_when_a_scan_is_opened(qapp, fake_claude, fake_gh, target, tmp_path, monkeypatch,
+                                                   state, expected):
+    window, page = run_live_scan(qapp, tmp_path, target, monkeypatch)
+    by_id = {f.id: f for f in page._findings}
+    page._mark_pr([by_id["VULN-001"], by_id["VULN-002"]], PR, 7, BRANCH)
+    page._update_finding(by_id["VULN-002"], "Verified", "Verify: FIXED.")  # verified, not merged yet
+    monkeypatch.setenv("FAKE_PR_STATE", state)
+    window.open_record(0)
+    assert page._pr_checker is not None
+    saved = {f.id: f for f in page._findings}
+    assert pump(qapp, lambda: saved["VULN-001"].details.get("pr_state") == state)
+    assert [saved["VULN-001"].status, saved["VULN-002"].status] == expected
+    if state == "MERGED":
+        assert saved["VULN-001"].details["note"] == f"Pull request #7 was merged: {PR}."
+    page._pr_checker.wait(5000)
+
+
+def test_clean_fix_files(qapp, fake_claude, target, tmp_path, monkeypatch):
+    import gui.main_gui as gui
+    from gui.fix_session import clean_fix_files
+    worktree = make_git_repo(target)
+    write_fix_results(target, ["VULN-001"])
+    window, page = run_live_scan(qapp, tmp_path, target, monkeypatch)
+    assert page.clean_fix_btn.isVisibleTo(page)
+    by_id = {f.id: f for f in page._findings}
+    page._mark_pr([by_id["VULN-001"]], PR, 7, BRANCH)
+    assert not page.clean_fix_btn.isVisibleTo(page)  # a PR is still open: its files are needed
+    page._update_finding(by_id["VULN-001"], "Verified", "Verify: FIXED.")
+    assert page.clean_fix_btn.isVisibleTo(page)
+    monkeypatch.setattr(gui.QMessageBox, "question", lambda *a, **k: gui.QMessageBox.Yes)
+    page.clean_fix_btn.click()
+    assert not (target / ".vulnhunter-fix").exists() and not worktree.exists()
+    listed = subprocess.run(["git", "worktree", "list"], cwd=target, capture_output=True, text=True).stdout
+    assert len(listed.strip().splitlines()) == 1  # only the main checkout is left
+    assert not page.clean_fix_btn.isVisibleTo(page)
+    assert clean_fix_files(target) == ""  # nothing left to clean is fine
+
+
 def test_connected_settings_are_used_for_that_provider_only(qapp, tmp_path):
     import gui.main_gui as gui
     window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))

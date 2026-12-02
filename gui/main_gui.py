@@ -42,7 +42,8 @@ from gui.data.mock_data import (
 )
 from gui.api_conn_page import ApiConnectorPage
 from gui.fix_session import (
-    FixSession, checkout_pull_request, current_branch, fix_prerequisites, fix_results, pr_info, pr_number,
+    FixSession, PrStateChecker, checkout_pull_request, clean_fix_files, current_branch, fix_prerequisites,
+    fix_results, pr_info, pr_number,
 )
 from gui.live_scan import LiveScan, prior_results
 from gui.results_parser import code_snippet, finding_issue, to_record
@@ -2115,6 +2116,12 @@ class ScanPage(QWidget):
         self.link_pr_btn.setToolTip("Connect a pull request from an earlier fix session to this scan's findings.")
         self.link_pr_btn.clicked.connect(self._link_pr)
         self.link_pr_btn.hide()
+        self.clean_fix_btn = QPushButton("Clean up fix files")
+        self.clean_fix_btn.setToolTip("Delete the fix sessions' working folder (.vulnhunter-fix) in the scanned "
+                                      "folder. Pull requests are not affected.")
+        self.clean_fix_btn.clicked.connect(self._clean_fix_files)
+        self.clean_fix_btn.hide()
+        self._pr_checker = None
         self.pr_banner = PullRequestBanner()
         self.pr_banner.open_requested.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
         self.pr_banner.checkout_requested.connect(self._checkout_pr)
@@ -2128,6 +2135,7 @@ class ScanPage(QWidget):
         top.addWidget(self.model_box)
         top.addWidget(self.demo)
         top.addWidget(self.link_pr_btn)
+        top.addWidget(self.clean_fix_btn)
         top.addWidget(self.scan_btn)
 
         # Findings table: click a row to open its details underneath, click again to close.
@@ -2231,6 +2239,7 @@ class ScanPage(QWidget):
         self.repo_chart_card.setVisible(not record.results_dir)  # live scans have no trend data yet
         self._results_dir, self._live_model = record.results_dir, record.model
         self._refresh_pr_banner()
+        self._check_pr_states()
         self.output.setPlainText("\n".join(record.output))
         self.breadcrumb.set_current(record.repo)
         self._set_inputs_editable(False)
@@ -2567,6 +2576,11 @@ class ScanPage(QWidget):
         self.live_view_changed.emit(self.showing_live())
         repo = self._repo_dir()
         self.link_pr_btn.setVisible(repo is not None)
+        session = self._fix_sessions.get(str(repo)) if repo is not None else None
+        self.clean_fix_btn.setVisible(
+            repo is not None and (repo / ".vulnhunter-fix").is_dir()
+            and not any(f.status in ("PR open", "Fixing") for f in self._findings)
+            and not (session is not None and session.is_running()))
         prs = {}
         for f in self._findings:  # every PR, with all the findings it fixes
             url = f.details.get("pr_url")
@@ -2644,6 +2658,53 @@ class ScanPage(QWidget):
             self.output.appendPlainText(f"Checked out pull request #{number} ({branch}) in {repo}.")
         self._refresh_pr_banner()
         return not error
+
+    def _check_pr_states(self):
+        """Ask GitHub (in the background) whether this scan's pull requests were merged or closed."""
+        repo = self._repo_dir()
+        urls = sorted({f.details.get("pr_url") for f in self._findings
+                       if f.details.get("pr_url") and f.status in ("PR open", "Verified")})
+        if repo is None or not urls or not repo.is_dir():
+            return
+        checker = PrStateChecker(repo, urls, self)  # owned by the page, so the quit hook below stays valid
+        checker.done.connect(lambda states, r=self._results_dir: self._apply_pr_states(r, states))
+        QApplication.instance().aboutToQuit.connect(lambda c=checker: c.wait(5000))  # never quit mid-check
+        self._pr_checker = checker
+        checker.start()
+
+    def _apply_pr_states(self, results_dir, states):
+        """Merged pull requests close their findings; one closed without merging reopens its PR open findings."""
+        if results_dir != self._results_dir:  # another scan is on screen now
+            return
+        for f in list(self._findings):
+            url = f.details.get("pr_url")
+            state = states.get(url)
+            if not state:
+                continue
+            f.details["pr_state"] = state
+            number = f.details.get("pr_number") or pr_number(url)
+            if state == "MERGED" and f.status in ("PR open", "Verified"):
+                self._update_finding(f, "Merged", f"Pull request #{number} was merged: {url}.")
+            elif state == "CLOSED" and f.status == "PR open":
+                self._update_finding(f, "Open", f"Pull request #{number} was closed without merging: {url}.")
+
+    def _clean_fix_files(self):
+        repo = self._repo_dir()
+        if repo is None:
+            return
+        folder = repo / ".vulnhunter-fix"
+        if QMessageBox.question(
+                self, "Clean up fix files",
+                f"Delete {folder}?\n\nIt holds the fix sessions' evidence, results and working copies. Pull "
+                "requests and your code are not affected, but Link PR… can no longer find those sessions.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        error = clean_fix_files(repo)
+        if error:
+            QMessageBox.warning(self, "Clean up fix files", error)
+        else:
+            self.output.appendPlainText(f"Deleted {folder}.")
+        self._refresh_pr_banner()
 
     def _link_pr(self):
         """Connect a pull request from an earlier fix session (by number or URL) to this scan's findings."""
