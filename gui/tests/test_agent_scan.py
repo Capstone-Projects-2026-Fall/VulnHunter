@@ -260,6 +260,8 @@ def test_live_scan_fills_table_and_emits_a_record(page):
     rec = records[0]
     assert rec.mode == "Live" and rec.repo == "https://github.com/org/repo"
     assert rec.model == "DeepSeek" and len(rec.findings) == 2
+    assert rec.results_dir.endswith("repo_VULNHUNT_RESULTS_test")
+    assert "scans" in rec.clone_dir
     assert page.scan_btn.text() == "Scan" and page.scan_btn.isEnabled()
     assert "phase 1: recon" in page.output.toPlainText()
 

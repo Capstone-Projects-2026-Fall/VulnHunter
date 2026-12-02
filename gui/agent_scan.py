@@ -23,7 +23,7 @@ from typing import Callable, Optional
 
 from PyQt5.QtCore import QThread, pyqtSignal
 
-from gui.data.mock_data import Finding
+from gui.data.mock_data import Finding, ScanRecord
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT_DIR = ROOT / "vulnhunter-agent"
@@ -152,6 +152,17 @@ def parse_results_dir(results_dir) -> list:
             cwe=_clean(cwe.split("/")[0].split(",")[0]),
         ))
     return findings
+
+
+def import_results_dir(results_dir, repo, model, date, duration="n/a",
+                       tokens="n/a", clone_dir=""):
+    """A finished scan's results folder as a ScanRecord, without re-running the scan."""
+    return ScanRecord(
+        repo=repo, model=model, mode="Live", date=date,
+        findings=parse_results_dir(results_dir), output=[],
+        tokens=tokens, duration=duration,
+        results_dir=str(results_dir), clone_dir=str(clone_dir or ""),
+    )
 
 
 # --------------------------------------------------------------------------- process control

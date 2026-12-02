@@ -40,6 +40,8 @@ class ScanRecord:
     output: list
     tokens: str = "n/a"
     duration: str = "n/a"
+    results_dir: str = ""
+    clone_dir: str = ""
 
 
 # Model menu label -> model ID shown in the scan log. Matches vulnhunt.sh, where

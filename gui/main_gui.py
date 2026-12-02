@@ -20,13 +20,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from PyQt5.QtCore import QEvent, QPoint, QPointF, QRectF, QSettings, Qt, QTimer, QUrl, pyqtSignal
+from PyQt5.QtCore import QEvent, QPoint, QPointF, QRectF, QSettings, Qt, QStringListModel, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import (
     QBrush, QColor, QConicalGradient, QDesktopServices, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap,
     QTextCursor, QTextFormat,
 )
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QGridLayout,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QGridLayout,
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate,
     QStyleOptionViewItem, QTabBar, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
@@ -43,6 +43,10 @@ from gui.data.mock_data import (
 )
 from gui.api_conn_page import ApiConnectorPage
 from gui import agent_scan, fix_verify
+from gui.history_store import (
+    default_history_path, load_live_history, load_recent_repos, save_live_history,
+    save_recent_repo,
+)
 
 STYLE = """
 QWidget {
@@ -2187,6 +2191,13 @@ class ScanPage(QWidget):
         # Top row: repository, model, demo, scan
         self.repo = QLineEdit()
         self.repo.setPlaceholderText("GitHub URL or local path")
+        # Recent repos: click the field to pick one of the last five, instead of pasting it again.
+        self.record_recent_repo = None
+        self._recent_completer = QCompleter([], self.repo)
+        self._recent_completer.setCaseSensitivity(Qt.CaseInsensitive)
+        self._recent_completer.setCompletionMode(QCompleter.UnfilteredPopupCompletion)
+        self.repo.setCompleter(self._recent_completer)
+        self.repo.installEventFilter(self)
         self.model_box = QComboBox()
         self.model_box.addItems(list(MODEL_IDS))
         self.model_box.setToolTip("Model used for the scan.")
@@ -2331,6 +2342,16 @@ class ScanPage(QWidget):
         self.output.setPlainText("\n".join(record.output))
         self.breadcrumb.set_current(record.repo)
         self._set_inputs_editable(False)
+
+    def refresh_recent_repos(self, repos):
+        """Replace the repo-field suggestions with the recent repos, newest first."""
+        self._recent_completer.setModel(QStringListModel(list(repos or [])))
+
+    def eventFilter(self, obj, event):
+        if obj is self.repo and event.type() in (QEvent.FocusIn, QEvent.MouseButtonPress):
+            if self._recent_completer.model().rowCount() > 0:
+                self._recent_completer.complete()
+        return super().eventFilter(obj, event)
 
     def _toggle_log(self):
         show = self.output.isHidden()
@@ -2717,9 +2738,10 @@ class MainWindow(QMainWindow):
     DEFAULT_ZOOM = 1.0
     ZOOM_STEP = 0.1
 
-    def __init__(self, settings=None):
+    def __init__(self, settings=None, history_path=None):
         super().__init__()
         self.app_settings = settings if settings is not None else QSettings("VulnHunter", "VulnGUI")
+        self.history_path = Path(history_path) if history_path is not None else default_history_path()
         self._zoom = self.DEFAULT_ZOOM
         self.setWindowTitle("VulnHunter")
         self.setMinimumSize(*MIN_WINDOW_SIZE)
@@ -2728,8 +2750,12 @@ class MainWindow(QMainWindow):
             app.installEventFilter(self)
         screen = QApplication.primaryScreen().availableGeometry()
         self.resize(*default_window_size(screen.width(), screen.height()))
-        # Newest first; held in memory only. Copies, so decisions never change the sample data.
-        self.history = [replace(r, findings=[replace(f) for f in r.findings]) for r in SEED_HISTORY]
+        # Newest first. Live scans are loaded from history.json and kept in
+        # _live_history, so they survive a restart; the seed rows are sample data
+        # and are never saved. Copies, so decisions never change the sample data.
+        self._live_history = load_live_history(self.history_path)
+        self.history = list(self._live_history) + [
+            replace(r, findings=[replace(f) for f in r.findings]) for r in SEED_HISTORY]
         for record in self.history:
             apply_disputes(self.app_settings, record.repo, record.findings)
 
@@ -2814,6 +2840,13 @@ class MainWindow(QMainWindow):
         self.scan_page.finished.connect(self.add_record)
         self.scan_page.state_loader = lambda repo, findings: apply_disputes(self.app_settings, repo, findings)
         self.scan_page.settings_provider = self.connector_page.get_settings
+        self.scan_page.refresh_recent_repos(load_recent_repos(self.app_settings))
+
+        def _record_recent_repo(repo):
+            repos = save_recent_repo(self.app_settings, repo)
+            self.scan_page.refresh_recent_repos(repos)
+
+        self.scan_page.record_recent_repo = _record_recent_repo
         self.scan_page.finding_changed.connect(self._on_finding_changed)
         self.scan_page.repo_chart_requested.connect(self.show_repo_burndown)
         self.history_page.refresh(self.history)
@@ -2944,12 +2977,23 @@ class MainWindow(QMainWindow):
     def delete_scan(self, index):
         """Remove a scan (already confirmed) from the history and the findings board."""
         if 0 <= index < len(self.history):
+            record = self.history[index]
             del self.history[index]
+            kept = [saved for saved in self._live_history
+                    if saved is not record and not (
+                        saved.repo == record.repo and saved.date == record.date
+                        and saved.results_dir == record.results_dir)]
+            if len(kept) != len(self._live_history):
+                self._live_history = kept
+                save_live_history(self._live_history, self.history_path)
             self.history_page.refresh(self.history)
             self.findings_page.refresh(self.history)
 
     def add_record(self, record):
         self.history.insert(0, record)
+        if record.mode == "Live":  # demo replays are not saved; only live scans persist
+            self._live_history.insert(0, record)
+            save_live_history(self._live_history, self.history_path)
         self.history_page.refresh(self.history)
 
     def _clamp_zoom(self, zoom):

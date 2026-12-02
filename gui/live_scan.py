@@ -123,6 +123,9 @@ def start_live_scan(page, selected_model: str) -> None:
     if not confirm(repo, model_id):
         page.output.appendPlainText("Live scan cancelled. Nothing was run and nothing was spent.")
         return
+    record_recent = getattr(page, "record_recent_repo", None)
+    if callable(record_recent):
+        record_recent(repo)
 
     clone_dir = Path.home() / ".vulnhunter_gui" / "scans" / datetime.now().strftime("%Y%m%d-%H%M%S")
     clone_dir.mkdir(parents=True, exist_ok=True)
@@ -151,9 +154,14 @@ def start_live_scan(page, selected_model: str) -> None:
 
 
 def _finish(page, ok: bool, message: str, findings, lines) -> None:
-    agent = getattr(page, "agent", None)
+    agent = getattr(page, "_agent", None)
     if agent is not None:
-        page._live_results_dir = getattr(agent, "results_dir", "") or ""
+        page._live_results_dir = getattr(agent, "results_dir", "") or page._live_results_dir
+    if not page._live_results_dir:
+        for line in lines or []:
+            if (line or "").startswith("Results:"):
+                page._live_results_dir = line[len("Results:"):].strip()
+                break
     page._agent = None
     page._set_inputs_editable(True)
     page.scan_btn.setText("Scan")
@@ -171,4 +179,6 @@ def _finish(page, ok: bool, message: str, findings, lines) -> None:
         date=f"{now:%b} {now.day}, {now.year}",
         findings=list(findings), output=list(lines) + ["", message],
         tokens="n/a", duration=f"{elapsed // 60}m {elapsed % 60:02d}s",
+        results_dir=getattr(page, "_live_results_dir", "") or "",
+        clone_dir=getattr(page, "_live_clone_dir", "") or "",
     ))
