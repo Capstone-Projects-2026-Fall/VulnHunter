@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from gui.data.agent_logs import _phase as agent_phase, format_duration, format_tokens
+from gui.data.agent_logs import REPEAT_LIMIT, _phase as agent_phase, format_duration, format_tokens
 from gui.data.mock_data import ScanRecord, repo_name
 from gui.data.results_parser import ResultsError, parse_results_folder, record_from_results
 
@@ -241,6 +241,9 @@ class StreamState:
     tool_errors: int = 0
     model: str = ""
     result: dict = None
+    calls: dict = field(default_factory=dict)  # (agent, tool, input) -> how many times it was made
+    loops: int = 0  # tool calls repeated REPEAT_LIMIT times with the same input
+    alerts: list = field(default_factory=list)  # loop warnings not yet passed on
 
     @property
     def work_tokens(self):
@@ -272,6 +275,8 @@ class StreamState:
             for block in content:
                 if not isinstance(block, dict):
                     continue
+                if block.get("type") == "tool_use":
+                    self._count_call(event, block, shown)
                 if block.get("type") == "text" and str(block.get("text", "")).strip():
                     shown.append(re.sub(r"\s+", " ", block["text"]).strip()[:240])
                 elif block.get("type") == "tool_use" and block.get("name") == "Agent":
@@ -288,6 +293,29 @@ class StreamState:
             self.result = event
             shown.append("The scan has finished." if not event.get("is_error") else "The scan stopped with an error.")
         return shown
+
+    def _count_call(self, event, block, shown):
+        """Count a tool call. The same call with the same input REPEAT_LIMIT times looks like a loop."""
+        name = str(block.get("name") or "tool")
+        inputs = block.get("input") if isinstance(block.get("input"), dict) else {}
+        agent = str(event.get("parent_tool_use_id") or "")
+        key = (agent, name, json.dumps(inputs, sort_keys=True, default=str))
+        self.calls[key] = self.calls.get(key, 0) + 1
+        if self.calls[key] != REPEAT_LIMIT:
+            return
+        self.loops += 1
+        detail = next((str(inputs[k]) for k in ("file_path", "path", "pattern", "description", "command")
+                       if inputs.get(k)), "")
+        detail = f" ({Path(detail).name if '/' in detail or chr(92) in detail else detail[:60]})" if detail else ""
+        who = "An agent" if agent else "The scan"
+        text = (f"{who} made the same {name} call{detail} {REPEAT_LIMIT} times with the same input. "
+                "It may be stuck in a loop and burning tokens.")
+        self.alerts.append(text)
+        shown.append(f"Warning: {text}")
+
+    def take_alerts(self):
+        alerts, self.alerts = self.alerts, []
+        return alerts
 
 
 def result_usage(result, state):
@@ -373,11 +401,14 @@ def run_process(args, stdin_prompt, cwd, env, session, on_line, secrets=(), time
             except OSError:
                 pass
         for raw in process.stdout:
-            for line in state.feed(raw):
+            shown = state.feed(raw)
+            for line in shown:
                 line = hidden(line, secrets)
                 if len(log) < MAX_LOG_LINES:
                     log.append(line)
                 on_line(line, state)
+            if not shown:  # nothing to log, but the token count or a warning may have changed
+                on_line(None, state)
     finally:
         timer.cancel()
     process.wait()

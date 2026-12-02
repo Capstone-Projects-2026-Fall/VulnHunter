@@ -247,3 +247,27 @@ def test_the_scan_thread_can_be_cancelled(qapp, repo, skills, monkeypatch):
     assert worker.wait(30000)
     QCoreApplication.processEvents()
     assert events["cancelled"] == [True] and events["done"] == [] and events["failed"] == []
+
+
+def test_the_scan_thread_warns_about_a_loop_and_about_the_token_limit(qapp, repo, skills, monkeypatch):
+    worker, events = worker_for(repo, skills, monkeypatch, mode="loop")
+    warnings, budget = [], []
+    worker.loop_warning.connect(warnings.append)
+    worker.budget_reached.connect(budget.append)
+    worker.set_token_limit(500_000)
+    worker.start()
+    assert worker.wait(60000)
+    QCoreApplication.processEvents()
+    assert len(warnings) == 1 and "Read call" in warnings[0]
+    assert len(budget) == 1 and budget[0] >= 500_000  # once, even though usage kept growing
+    assert len(events["done"]) == 1  # a warning never stops the scan by itself
+
+
+def test_no_limit_means_no_token_warning(qapp, repo, skills, monkeypatch):
+    worker, _events = worker_for(repo, skills, monkeypatch, mode="loop")
+    budget = []
+    worker.budget_reached.connect(budget.append)
+    worker.start()
+    assert worker.wait(60000)
+    QCoreApplication.processEvents()
+    assert budget == []

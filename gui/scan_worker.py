@@ -11,9 +11,11 @@ class ScanWorker(QThread):
     done = pyqtSignal(object)  # the finished ScanRecord
     failed = pyqtSignal(str)  # why the scan could not finish
     cancelled = pyqtSignal()
+    loop_warning = pyqtSignal(str)  # an agent repeated the same call: it may be stuck
+    budget_reached = pyqtSignal(int)  # work tokens passed the limit the person set
 
     def __init__(self, spec, model_label, credentials, claude=None, skills_dir=None,
-                 timeout=live_scan.DEFAULT_TIMEOUT, parent=None):
+                 timeout=live_scan.DEFAULT_TIMEOUT, token_limit=0, parent=None):
         super().__init__(parent)
         self.spec = spec
         self.model_label = model_label
@@ -22,6 +24,13 @@ class ScanWorker(QThread):
         self.skills_dir = skills_dir
         self.timeout = timeout
         self.session = live_scan.Session()
+        self.token_limit = token_limit  # 0: no limit
+        self._budget_warned = False
+
+    def set_token_limit(self, limit):
+        """Change the limit while the scan runs (0 turns it off). A new limit can warn again."""
+        self.token_limit = limit
+        self._budget_warned = False
 
     def cancel(self):
         """Stop the scan. Safe to call from the interface thread while it runs."""
@@ -43,6 +52,13 @@ class ScanWorker(QThread):
             self.done.emit(record)
 
     def _on_line(self, line, state):
-        self.line.emit(line)
+        if line is not None:  # None: an event with nothing to log, passed on for its token count
+            self.line.emit(line)
         if state is not None:
             self.progress.emit(state.phase, state.work_tokens)
+            for alert in state.take_alerts():
+                self.loop_warning.emit(alert)
+            limit = self.token_limit
+            if limit and not self._budget_warned and state.work_tokens >= limit:
+                self._budget_warned = True
+                self.budget_reached.emit(state.work_tokens)

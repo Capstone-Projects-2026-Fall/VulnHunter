@@ -96,6 +96,13 @@ def main():
         time.sleep(30)
     if mode == "echo_key":
         assistant("The key is " + os.environ.get("ANTHROPIC_API_KEY", os.environ.get("ANTHROPIC_AUTH_TOKEN", "")))
+    if mode in ("loop", "loop_slow"):
+        for _ in range(4):  # the same Read, again and again
+            emit({"type": "assistant", "parent_tool_use_id": "t1", "message": {"content": [
+                {"type": "tool_use", "name": "Read", "id": "r1", "input": {"file_path": "/repo/app/files.py"}}],
+                "usage": {"input_tokens": 10, "output_tokens": 50, "cache_creation_input_tokens": 300000}}})
+        if mode == "loop_slow":
+            time.sleep(90)  # long enough for a test to act on the warning under load
     assistant(agent="INJ trace SG-1")
     assistant(agent="Phase 2b verify")
     assistant(agent="Phase 3 reproduce/test/fix")

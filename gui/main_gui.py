@@ -2876,6 +2876,10 @@ class LiveScanBar(QFrame):
     """What shows above the findings while a live scan runs: the sonar, a phrase, the step, time and tokens."""
     cancel_requested = pyqtSignal()
     log_requested = pyqtSignal()
+    limit_changed = pyqtSignal(int)  # the token warning limit, 0 when off
+    LIMITS = (("Off", 0), ("250k", 250_000), ("500k", 500_000), ("1M", 1_000_000), ("2M", 2_000_000),
+              ("5M", 5_000_000))
+    DEFAULT_LIMIT = 1_000_000
 
     def __init__(self):
         super().__init__()
@@ -2895,22 +2899,65 @@ class LiveScanBar(QFrame):
         self.log_btn.clicked.connect(self.log_requested)
         self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.clicked.connect(self.cancel_requested)
+        # Token warning limit: can be changed while the scan runs.
+        self.limit_box = QComboBox()
+        for name, value in self.LIMITS:
+            self.limit_box.addItem(name, value)
+        self.limit_box.setCurrentIndex([v for _n, v in self.LIMITS].index(self.DEFAULT_LIMIT))
+        self.limit_box.setToolTip("Warn when the scan has used this many work tokens. The scan keeps running "
+                                  "until you choose to stop it.")
+        self.limit_box.currentIndexChanged.connect(lambda _i: self.limit_changed.emit(self.token_limit()))
+        limit_label = QLabel("Warn at")
+        limit_label.setObjectName("muted")
 
+        # The warning strip: an agent repeating itself, or the token limit passed.
+        self.alert = QFrame()
+        self.alert.setObjectName("loopAlert")
+        self.alert.setStyleSheet(
+            "QFrame#loopAlert { background: #2A2410; border: 1px solid #6B5A1F; border-radius: 6px; }"
+            "QFrame#loopAlert QLabel { color: #F5C451; background: transparent; font-weight: 600; }")
+        self.alert_label = QLabel()
+        self.alert_label.setWordWrap(True)
+        self.stop_btn = QPushButton("Stop scan")
+        self.stop_btn.setStyleSheet("color: #F5C451; border: 1px solid #6B5A1F; background: transparent;")
+        self.stop_btn.clicked.connect(self.cancel_requested)
+        self.keep_btn = QPushButton("Keep going")
+        self.keep_btn.setStyleSheet("background: transparent;")
+        self.keep_btn.clicked.connect(self.dismiss_alert)
+        alert_row = QHBoxLayout(self.alert)
+        alert_row.setContentsMargins(12, 8, 8, 8)
+        alert_row.setSpacing(8)
+        alert_row.addWidget(self.alert_label, 1)
+        alert_row.addWidget(self.stop_btn)
+        alert_row.addWidget(self.keep_btn)
+        self.alert.hide()
+        self.alerts_shown = 0
+        self._alert_texts = []
+
+        stats_row = QHBoxLayout()
+        stats_row.setSpacing(8)
+        stats_row.addWidget(self.stats, 1)
+        stats_row.addWidget(limit_label)
+        stats_row.addWidget(self.limit_box)
         text = QVBoxLayout()
         text.setSpacing(8)
         text.addWidget(self.phrase_label)
         text.addWidget(self.steps)
-        text.addWidget(self.stats)
+        text.addLayout(stats_row)
         buttons = QVBoxLayout()
         buttons.addWidget(self.cancel_btn)
         buttons.addWidget(self.log_btn)
         buttons.addStretch()
-        row = QHBoxLayout(self)
-        row.setContentsMargins(16, 12, 16, 12)
+        row = QHBoxLayout()
         row.setSpacing(16)
         row.addWidget(self.spinner, 0, Qt.AlignTop)
         row.addLayout(text, 1)
         row.addLayout(buttons)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 12, 16, 12)
+        outer.setSpacing(10)
+        outer.addLayout(row)
+        outer.addWidget(self.alert)
         self._clock = QTimer(self)
         self._clock.timeout.connect(self._tick)
         self._seconds = 0
@@ -2927,6 +2974,8 @@ class LiveScanBar(QFrame):
         self._seconds, self._step, self._tokens = 0, 0, 0
         self.steps.set_step(0)
         self.cancel_btn.setEnabled(True)
+        self.dismiss_alert()
+        self.alerts_shown = 0
         self._refresh()
         self._clock.start(1000)
         self.show()
@@ -2946,7 +2995,24 @@ class LiveScanBar(QFrame):
     def set_phrase(self, text):
         self.phrase_label.setText(text)
 
+    def token_limit(self):
+        return int(self.limit_box.currentData() or 0)
+
+    def show_alert(self, text):
+        """Show a warning with Stop scan and Keep going. Warnings that arrive together are listed together."""
+        self.alerts_shown += 1
+        if text not in self._alert_texts:
+            self._alert_texts.append(text)
+        self.alert_label.setText(chr(10).join(self._alert_texts))
+        self.stop_btn.setEnabled(self.cancel_btn.isEnabled())
+        self.alert.show()
+
+    def dismiss_alert(self):
+        self._alert_texts = []
+        self.alert.hide()
+
     def set_cancelling(self):
+        self.stop_btn.setEnabled(False)
         self.cancel_btn.setEnabled(False)
         self.phrase_label.setText("Stopping the scan...")
 
@@ -3453,8 +3519,12 @@ class ScanPage(QWidget):
         self.phrase_timer.start(self.PHRASE_INTERVAL_MS)
         worker = ScanWorker(self.repo.text().strip(), label, credentials, claude=options.get("claude"),
                             skills_dir=options.get("skills_dir"),
-                            timeout=options.get("timeout", live_scan.DEFAULT_TIMEOUT), parent=self)
+                            timeout=options.get("timeout", live_scan.DEFAULT_TIMEOUT),
+                            token_limit=self.live_bar.token_limit(), parent=self)
         worker.line.connect(self._live_line)
+        worker.loop_warning.connect(self.live_bar.show_alert)
+        worker.budget_reached.connect(self._live_budget)
+        self.live_bar.limit_changed.connect(worker.set_token_limit)
         worker.progress.connect(self._live_progress)
         worker.done.connect(self._live_done)
         worker.failed.connect(self._live_failed)
@@ -3462,6 +3532,13 @@ class ScanPage(QWidget):
         self._worker = worker
         self.live_state_changed.emit(True)
         worker.start()
+
+    def _live_budget(self, tokens):
+        limit = self.live_bar.limit_box.currentText()  # as it reads in the box: 1M, 500k
+        text = (f"This scan has used {format_tokens(tokens)} work tokens, past your {limit} warning limit. "
+                "It is still running.")
+        self.output.appendPlainText(f"Warning: {text}")
+        self.live_bar.show_alert(text)
 
     def _live_line(self, line):
         self.output.appendPlainText(line)
@@ -3490,6 +3567,10 @@ class ScanPage(QWidget):
         self.live_bar.stop()
         self._set_inputs_editable(True)
         if worker is not None:
+            try:
+                self.live_bar.limit_changed.disconnect(worker.set_token_limit)
+            except TypeError:
+                pass
             worker.wait(2000)
             worker.deleteLater()
         self.live_state_changed.emit(False)

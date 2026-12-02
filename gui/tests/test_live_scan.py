@@ -51,7 +51,7 @@ def run(repo, skills, fake, monkeypatch, tmp_path, mode="ok", provider="claude",
     record = ls.run_live_scan(
         spec or str(repo), "Claude Opus" if provider == "claude" else "DeepSeek",
         {"provider": provider, "api_key": key, "base_url": base_url}, session,
-        lambda line, state: lines.append(line), claude=fake, skills_dir=skills, timeout=timeout,
+        lambda line, state: lines.append(line) if line is not None else None, claude=fake, skills_dir=skills, timeout=timeout,
         clone_root=tmp_path / "clones")
     return record
 
@@ -364,3 +364,34 @@ def test_a_cmd_launcher_really_works_on_windows(repo, skills, monkeypatch, tmp_p
     assert [f.id for f in record.findings] == ["VULN-001", "VULN-002"]
     assert given["stdin_used"] and "VULNHUNT_DIR:" in given["prompt"]
     assert any(a.startswith("Edit(//") and a.endswith("/**)") for a in given["args"])
+
+
+# ---------------------------------------------------------------- spotting a stuck agent
+
+def tool_call(name, inputs, agent="t1"):
+    return json.dumps({"type": "assistant", "parent_tool_use_id": agent,
+                       "message": {"content": [{"type": "tool_use", "name": name, "id": "x", "input": inputs}]}})
+
+
+def test_the_same_call_three_times_raises_one_loop_warning():
+    state = ls.StreamState()
+    lines = []
+    for _ in range(5):
+        lines += state.feed(tool_call("Read", {"file_path": "/repo/app/files.py"}))
+    assert state.loops == 1
+    alerts = state.take_alerts()
+    assert len(alerts) == 1 and "Read call (files.py) 3 times" in alerts[0] and "loop" in alerts[0]
+    assert state.take_alerts() == []  # passed on once
+    assert [line for line in lines if line.startswith("Warning:")] == [f"Warning: {alerts[0]}"]  # and it is in the log
+
+
+def test_different_inputs_or_different_agents_are_not_a_loop():
+    state = ls.StreamState()
+    for i in range(5):
+        state.feed(tool_call("Read", {"file_path": f"/repo/file{i}.py"}))
+    for agent in ("a", "b"):
+        state.feed(tool_call("Grep", {"pattern": "eval"}, agent))
+        state.feed(tool_call("Grep", {"pattern": "eval"}, agent))
+    assert state.loops == 0 and state.take_alerts() == []
+    state.feed(tool_call("Grep", {"pattern": "eval"}, "a"))
+    assert state.loops == 1 and state.take_alerts()[0].startswith("An agent made the same Grep call (eval)")

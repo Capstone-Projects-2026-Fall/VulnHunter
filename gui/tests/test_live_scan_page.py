@@ -212,3 +212,25 @@ def test_a_live_scan_comes_back_after_a_restart_with_what_it_measured(qapp, repo
 
     again.delete_scan(0)  # deleting it removes it for good
     assert all(r.source != live.source for r in MainWindow(settings=QSettings(ini, QSettings.IniFormat)).history)
+
+
+def test_a_stuck_scan_shows_a_warning_you_can_dismiss_or_act_on(qapp, repo, skills, monkeypatch):
+    page = live_page(repo, skills, monkeypatch, mode="loop_slow")
+    bar = page.live_bar
+    assert bar.token_limit() == 1_000_000  # the default warning limit
+    page.start_scan()
+    assert page._worker.token_limit == 1_000_000
+    assert wait_until(lambda: not bar.alert.isHidden())
+    assert wait_until(lambda: bar.alerts_shown >= 2)  # the loop, then the 1M limit
+    text = bar.alert_label.text()
+    assert "Read call" in text and "past your 1M warning limit" in text  # both are listed, neither hides the other
+    assert "Warning:" in page.output.toPlainText()
+    bar.keep_btn.click()
+    assert bar.alert.isHidden() and page.live_running()  # Keep going leaves the scan running
+    bar.limit_box.setCurrentIndex([v for _n, v in bar.LIMITS].index(5_000_000))
+    assert page._worker.token_limit == 5_000_000  # the limit can change mid-scan
+    bar.show_alert("test")
+    bar.stop_btn.click()  # Stop scan cancels
+    assert wait_until(lambda: not page.live_running())
+    assert page.records == [] and "cancelled" in page.error_banner.label.text()
+    bar.limit_box.setCurrentIndex(0)  # changing the limit after the scan does nothing harmful
