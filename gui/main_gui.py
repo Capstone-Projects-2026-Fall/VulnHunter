@@ -2169,6 +2169,7 @@ class ScanPage(QWidget):
         self._sort_field = None  # None: worst severity first
         self._sort_order = Qt.AscendingOrder
         self._scan_repo = ""
+        self._shown_record = None  # the record open from history, if any
         self.state_loader = None  # fn(repo, findings): marks findings disputed in earlier sessions
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._next_line)
@@ -2334,6 +2335,7 @@ class ScanPage(QWidget):
         self._live_status.hide()
         self._close_progress()
         self.banner.hide()
+        self._shown_record = record
         self.repo.setText(record.repo)
         self._scan_repo = record.repo
         self.demo.setChecked(record.mode == "Demo")
@@ -2427,10 +2429,32 @@ class ScanPage(QWidget):
                 settings = get_settings(provider) or {}
             except Exception:
                 settings = {}
+        # Fix runs the /vulnhunter-fix Claude Code skill, and a results
+        # folder is model-agnostic input, so when Claude is connected Fix
+        # runs with Claude even if the scan itself used DeepSeek.
+        if provider != "claude" and callable(get_settings):
+            try:
+                claude_settings = get_settings("claude") or {}
+            except Exception:
+                claude_settings = {}
+            if isinstance(claude_settings, dict) and claude_settings.get("api_key"):
+                provider = "claude"
+                selected = "Claude Opus"
+                model_id = MODEL_IDS["Claude Opus"]
+                settings = claude_settings
+        # A record opened from history carries its own repo and results
+        # folder; use those when no live scan is running in this session.
+        record = getattr(self, "_shown_record", None)
+        repo_url = getattr(self, "_live_repo", "") or (record.repo if record else "")
+        results_dir = getattr(self, "_live_results_dir", "") or (record.results_dir if record else "")
+        clone_dir = getattr(self, "_live_clone_dir", "") or (record.clone_dir if record else "")
+        if not clone_dir and results_dir:
+            from gui.agent_scan import clone_dir_for_results
+            clone_dir = clone_dir_for_results(results_dir)
         return {
-            "repo_url": getattr(self, "_live_repo", "") or "",
-            "results_dir": getattr(self, "_live_results_dir", "") or "",
-            "clone_dir": getattr(self, "_live_clone_dir", "") or "",
+            "repo_url": repo_url,
+            "results_dir": results_dir,
+            "clone_dir": clone_dir,
             "provider": provider,
             "model": selected,
             "model_id": model_id,

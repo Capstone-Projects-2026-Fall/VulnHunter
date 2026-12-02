@@ -118,8 +118,10 @@ def import_results_dir_to_history(results_dir, repo, model, date, duration="n/a"
 
     Returns (record, added): `added` is False when that exact scan is already saved.
     """
-    from gui.agent_scan import import_results_dir
+    from gui.agent_scan import clone_dir_for_results, import_results_dir
 
+    if not clone_dir:
+        clone_dir = clone_dir_for_results(results_dir)
     record = import_results_dir(results_dir, repo, model, date, duration, tokens, clone_dir)
     path = Path(history_path) if history_path is not None else default_history_path()
     records = load_live_history(path)

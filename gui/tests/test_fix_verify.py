@@ -23,7 +23,7 @@ from PyQt5.QtWidgets import QApplication
 
 from gui import agent_scan, fix_verify
 from gui import main_gui as gui
-from gui.data.mock_data import SAMPLE_FINDINGS
+from gui.data.mock_data import SAMPLE_FINDINGS, SAMPLE_OUTPUT, ScanRecord
 
 FAKE_RUNNER = r'''
 import json, os, pathlib, sys, time
@@ -267,6 +267,87 @@ def test_fix_without_live_scan_explains_and_starts_nothing(app):
     assert "live scan" in panel.action_note.text().lower()
     assert panel._fix_thread is None
     assert panel.accept_btn.isEnabled()
+
+
+# --- Fix context from a shown history record --------------------------------
+
+def _nodegoat_record(tmp_path):
+    """The re-imported Dec 1 NodeGoat scan: DeepSeek model, no clone_dir saved."""
+    results = (
+        tmp_path / "20261201-181328" / "NodeGoat"
+        / "NodeGoat_VULNHUNT_RESULTS_model4_2026-12-01-231332"
+    )
+    return ScanRecord(
+        repo="https://github.com/OWASP/NodeGoat", model="DeepSeek", mode="Live",
+        date="Dec 1, 2026", findings=list(SAMPLE_FINDINGS[:1]), output=[],
+        tokens="n/a", duration="n/a", results_dir=str(results), clone_dir="",
+    )
+
+
+def _settings_connected_to(provider):
+    """A settings_provider stub connected to one provider only."""
+    def get_settings(name):
+        if name == provider:
+            return {"api_key": "SECRET-KEY",
+                    "base_url": "https://api.deepseek.com/anthropic" if name == "deepseek" else ""}
+        return {"api_key": "", "base_url": ""}
+    return get_settings
+
+
+def test_fix_context_shown_deepseek_record_with_connected_claude(app, tmp_path):
+    page = gui.ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
+    page.settings_provider = _settings_connected_to("claude")
+    page.show_record(_nodegoat_record(tmp_path))
+    ctx = page._fix_verify_context()
+    assert ctx["provider"] == "claude"
+    assert ctx["model"] == "Claude Opus"
+    assert ctx["model_id"] == "claude-opus-5-5"
+    assert ctx["api_key"] == "SECRET-KEY"
+    assert ctx["repo_url"] == "https://github.com/OWASP/NodeGoat"
+    assert ctx["results_dir"].endswith("NodeGoat_VULNHUNT_RESULTS_model4_2026-12-01-231332")
+    assert ctx["clone_dir"] == str(tmp_path / "20261201-181328")
+    panel = gui.FindingPanel(copy.deepcopy(SAMPLE_FINDINGS[0]), context=ctx)
+    assert panel._fix_context_problem() is None
+
+
+def test_fix_context_record_without_results_still_needs_live_scan(app):
+    page = gui.ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
+    page.settings_provider = _settings_connected_to("claude")
+    record = ScanRecord(
+        repo="https://github.com/org/repo", model="DeepSeek", mode="Live",
+        date="Dec 1, 2026", findings=[], output=[],
+        results_dir="", clone_dir="",
+    )
+    page.show_record(record)
+    panel = gui.FindingPanel(copy.deepcopy(SAMPLE_FINDINGS[0]),
+                             context=page._fix_verify_context())
+    assert panel._fix_context_problem() == gui.FindingPanel.NO_FIX_CONTEXT_NOTE
+
+
+def test_fix_context_deepseek_only_still_rejected(app, tmp_path):
+    page = gui.ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
+    page.settings_provider = _settings_connected_to("deepseek")
+    page._live_model = "DeepSeek"
+    page._live_repo = "https://github.com/OWASP/NodeGoat"
+    page._live_results_dir = str(tmp_path / "results")
+    page._live_clone_dir = str(tmp_path)
+    panel = gui.FindingPanel(copy.deepcopy(SAMPLE_FINDINGS[0]),
+                             context=page._fix_verify_context())
+    problem = panel._fix_context_problem()
+    assert problem is not None and "Claude" in problem
+
+
+def test_fix_context_live_claude_scan_still_uses_claude(app, tmp_path):
+    page = gui.ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
+    page.settings_provider = _settings_connected_to("claude")
+    page._live_model = "Claude Opus"
+    page._live_repo = "https://github.com/org/repo"
+    page._live_results_dir = str(tmp_path / "results")
+    page._live_clone_dir = str(tmp_path)
+    ctx = page._fix_verify_context()
+    assert ctx["provider"] == "claude"
+    assert ctx["model_id"] == "claude-opus-5-5"
+    assert ctx["api_key"] == "SECRET-KEY"
 
 
 def test_fix_starts_right_command_and_marks_fix_accepted(

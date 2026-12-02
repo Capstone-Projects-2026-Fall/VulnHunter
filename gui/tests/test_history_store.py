@@ -130,6 +130,25 @@ def test_import_results_dir_to_history_is_not_duplicated(tmp_path):
     assert added_again is False and len(load_live_history(path)) == 1
 
 
+def test_import_results_dir_to_history_derives_clone_dir(tmp_path):
+    results = (tmp_path / "20261201-181328" / "NodeGoat"
+               / "NodeGoat_VULNHUNT_RESULTS_model4_2026-12-01-231332")
+    results.mkdir(parents=True)
+    (results / "README.md").write_text(README)
+    record, added = import_results_dir_to_history(
+        results, "https://github.com/OWASP/NodeGoat", "DeepSeek", "Dec 1, 2026",
+        history_path=tmp_path / "history.json")
+    assert added is True
+    assert record.clone_dir == str(tmp_path / "20261201-181328")
+
+
+def test_clone_dir_for_results_needs_a_nested_path():
+    from gui.agent_scan import clone_dir_for_results
+    assert clone_dir_for_results("/a/b/c") == "/a"
+    assert clone_dir_for_results("/results") == ""
+    assert clone_dir_for_results("results") == ""
+
+
 def test_live_history_persists_across_mainwindow_restart(qapp, tmp_path):
     path = tmp_path / "history.json"
     window = MainWindow(history_path=path)

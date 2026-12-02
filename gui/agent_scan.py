@@ -154,6 +154,14 @@ def parse_results_dir(results_dir) -> list:
     return findings
 
 
+def clone_dir_for_results(results_dir):
+    """Checkout folder for a results folder: <clone>/<repo>/<results> -> <clone>."""
+    parts = Path(results_dir).parts
+    if len(parts) < 3:
+        return ""
+    return str(Path(results_dir).parent.parent)
+
+
 def import_results_dir(results_dir, repo, model, date, duration="n/a",
                        tokens="n/a", clone_dir=""):
     """A finished scan's results folder as a ScanRecord, without re-running the scan."""
@@ -161,7 +169,7 @@ def import_results_dir(results_dir, repo, model, date, duration="n/a",
         repo=repo, model=model, mode="Live", date=date,
         findings=parse_results_dir(results_dir), output=[],
         tokens=tokens, duration=duration,
-        results_dir=str(results_dir), clone_dir=str(clone_dir or ""),
+        results_dir=str(results_dir), clone_dir=str(clone_dir or clone_dir_for_results(results_dir)),
     )
 
 
