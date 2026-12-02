@@ -1,52 +1,65 @@
 # CIS PROJECT README
 
 # Quick Rundown
-**VulnGUI** Is a working user interface made to connect with the Vulnhunter Security tool. 
-For an explanation of Vulnhunter, scroll down to the **Vulnhunter** Section below. 
+**VulnGUI** is a desktop interface for the VulnHunter security tool. It runs real VulnHunter scans, shows the findings, fixes them through pull requests and verifies the fixes, all from the app. For an explanation of VulnHunter itself, see the **VulnHunter** section below.
 
-The GUI contains mock data currently, and will eventually be populated by Vulnhunter Scan outputs, the end goal being a completed user interface so that vulnhunter can run in the background, and commands can be turned into simple button presses. 
+Demo mode still replays sample data, with no API key, network or Claude access needed.
 
-# Vulnhunter Tool Testing (For Those who want to test) 
+# Vulnhunter Tool Testing (For Those who want to test)
 ### Follow the Usage Guide Below
-## NOTE: 
-If you have a claude sub, and decide to test the tool, please send footage and or results to tyler.sutowski@temple.edu 
+## NOTE:
+If you have a claude sub, and decide to test the tool, please send footage and or results to tyler.sutowski@temple.edu
 
-# The GUI (For those who just want the release) 
+# The GUI
 
 ### Windows: use the release
-Go to the Releases page, download the most recent release, and extract the package. The release is a Windows `.exe`.
+Go to the Releases page, download the most recent release, and extract the package. The release is a Windows `.exe` (see *Known limits* below).
 
 ### macOS, Linux, or running from source
-The GUI is a PyQt5 app. It currently runs on sample data only, so **demo mode needs no API key, no network, and no Claude access**. You do not need Claude Code or Claude Opus to try it.
+The GUI is a PyQt5 app and needs **Python 3.11 or newer** (tested on 3.12).
 
 ```bash
 git clone https://github.com/Capstone-Projects-2026-Fall/VulnHunter.git
 cd VulnHunter
-python -m venv .venv
-source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
-pip install -r gui/requirements.txt
-python gui/main_gui.py
+bash gui/run_gui.sh        # Windows: gui\run_gui.cmd
 ```
 
-Leave the **Demo** box checked and press **Scan**. Live scans are not implemented yet, so keep Demo checked.
+`run_gui.sh` / `run_gui.cmd` create `.venv`, install PyQt5 and start the GUI.
 
-Accept fix, Dispute and Verify work on sample data only (nothing touches a repository). A dispute and its reason are remembered between sessions. The GUI needs **Python 3.11 or newer** (tested on 3.12.10).
+### What live mode needs
+| For | You need |
+|---|---|
+| Scans and Verify | The Claude Code CLI (`claude`) and the VulnHunter skills: run `./install.sh` from the repo root once |
+| A model | A **DeepSeek** API key, or **Claude** (an Anthropic API key or a `claude` login). Connect it on the API screen (the status light, top right), or set `DEEPSEEK_API_KEY` / `ANTHROPIC_API_KEY` in your shell |
+| Fixing findings | The GitHub CLI signed in (`gh auth login`), the scanned repo on GitHub with an `origin` you can push to, and the Claude Agent SDK in `.venv` (`.venv/bin/python -m pip install claude-agent-sdk`) |
 
-Shortcut: `gui
-un_gui.cmd` (Windows) or `gui/run_gui.sh` (macOS/Linux) creates `.venv`, installs PyQt5 and starts the GUI.
+### Using it
+1. **Connect a model.** Click the status light (top right), pick DeepSeek or Claude, paste the key and press **Connect**. Scans use the model and base URL set there; the key stays in memory only.
+2. **Scan.** On the Scan page uncheck **Demo**, enter a GitHub URL (it is cloned into `~/VulnHunterScans/`) or use **Browse…** to pick a folder, then press **Scan**. Scans are read-only: the scanner never runs code from the repo (Bash is blocked). A scan takes from a few minutes to about an hour; **Stop scan** ends it.
+3. **Review.** Findings fill the table with the scanner's own explanation, data flow, fix and the real code lines. Live scans are saved in **History**.
+4. **Fix.** Click a finding, then **Accept fix**. A Fix session window runs `/vulnhunter-fix` in the scanned repo and shows every command it runs. Answer its questions there; **every finding you check on its scope question is fixed together in one pull request**.
+5. **Check out and verify.** When the session opens a pull request, its findings show **PR open** and a pull request bar appears. Use **Check out the fix**, then **Verify** (runs `/vulnhunt-fix-verify`, read-only).
+6. **Link PR…** connects a pull request from an earlier fix session to the scan's findings.
 
-To build a standalone Windows folder (no Python needed to run it), run `guiuild_exe.cmd` (or `gui/build_exe.sh`). The result is `dist/VulnHunterGUI/`; zip the whole folder to share it. The build is unsigned, so Windows may warn on first run.
+Each finding follows one path: **Open → Fixing → PR open → Verified** (or back to Open if the fix does not hold). Verified, merged and disputed findings are greyed out and listed after the open ones; the severity panel counts open findings.
 
-To run the GUI tests (sample data only), from the repo root:
-
+### Tests
 ```bash
-pip install -r gui/requirements-dev.txt
-python -m pytest gui/tests -q      # on a headless Linux machine: QT_QPA_PLATFORM=offscreen python -m pytest gui/tests -q
+.venv/bin/python -m pip install -r gui/requirements-dev.txt
+.venv/bin/python -m pytest gui/tests -q
 ```
+The tests use a fake `claude`, a fake `gh` and a fake fix worker, so they need no key or network, and they run on Qt's offscreen screen by default.
 
-The sections below this one describe the upstream VulnHunter tool, which does require Claude Opus access.
+### Building the Windows folder
+Run `gui\build_exe.cmd` (or `gui/build_exe.sh`). The result is `dist/VulnHunterGUI/`; zip the whole folder to share it. The build is unsigned, so Windows may warn on first run.
 
+### Known limits
+- The `.exe` build does not include the fix session yet (run from source to fix findings).
+- The Reports page and the burndown charts still use sample data.
+- `/vulnhunter-fix` checks that the installed skills match upstream `capitalone/vulnhunter`; installs from this fork fail that check. Reply *continue anyway* in the Fix session, or install the skills from an upstream clone.
+- The skills are tuned for Claude Opus; DeepSeek works, with best-effort fix quality.
 
+The sections below describe the upstream VulnHunter tool.
 
 # VulnHunter
 

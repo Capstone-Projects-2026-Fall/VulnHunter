@@ -6,7 +6,7 @@ generic placeholders. Statuses beyond Open/Verified, the extra history
 rows and the log line wording are synthetic, so the table shows every status.
 """
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 REPO_URL = "https://github.com/sample-org/sample-backend"
 ISSUES_URL = REPO_URL + "/issues"
@@ -24,6 +24,7 @@ class Finding:
     decision: str = ""  # "Disputed" once a reviewer has decided (mock only)
     reason: str = ""
     note: str = ""
+    details: dict = field(default_factory=dict)  # live findings: report text and the scanned folder
 
     @property
     def issue_url(self):
@@ -40,6 +41,7 @@ class ScanRecord:
     output: list
     tokens: str = "n/a"
     duration: str = "n/a"
+    results_dir: str = ""  # live scans: the *_VULNHUNT_RESULTS_* folder
 
 
 # Model menu label -> model ID shown in the scan log. Matches vulnhunt.sh, where
@@ -361,7 +363,7 @@ def sample_repo_findings(repo=ALL_REPOS):
 # The findings board groups the statuses a finding can have into four columns of work.
 STATUS_GROUPS = {
     "Open": ("Open",),
-    "In progress": ("Fix proposed", "PR open", "Fix accepted"),
+    "In progress": ("Fixing", "Fix proposed", "PR open", "Fix accepted"),
     "Disputed": ("Disputed",),
     "Done": ("Verified", "Merged"),
 }

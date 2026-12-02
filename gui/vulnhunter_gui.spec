@@ -6,12 +6,11 @@ ROOT = Path(SPECPATH).parent  # SPECPATH is the folder holding this file (gui/)
 
 a = Analysis(
     [str(ROOT / "gui" / "main_gui.py")],
-    # the repo root so gui.* and llm_connector.* import, and the agent folder that
-    # llm_connector adds to sys.path at run time (its folder name has a hyphen)
-    pathex=[str(ROOT), str(ROOT / "vulnhunter-agent" / "agent")],
+    # the repo root so gui.* imports
+    pathex=[str(ROOT)],
     binaries=[],
     datas=[],
-    hiddenimports=["config"],
+    hiddenimports=[],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
