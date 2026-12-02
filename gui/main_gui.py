@@ -45,6 +45,76 @@ from gui.data.mock_data import (
     STATUS_GROUPS, finding_sort_key, severity_rank,
 )
 from gui.scan_worker import ScanWorker
+
+
+# ---------------------------------------------------------------- themes
+# The app is drawn in dark colors. Light mode maps each one to a light partner (Jira-like white, grey and blue),
+# for the window's style, every widget's own style, and every color the charts paint.
+THEME_KEY = "ui/theme"
+THEME = {"name": "dark"}
+LIGHT_COLORS = {
+    # surfaces
+    "#0A1424": "#FFFFFF", "#0F1C31": "#FFFFFF", "#0C182A": "#F7F8F9", "#0B1627": "#F7F8F9", "#08111F": "#F7F8F9",
+    "#13233C": "#F1F2F4", "#19304F": "#DCDFE4", "#0C1829": "#F1F2F4", "#13253F": "#F1F2F4", "#173553": "#E9F2FF",
+    "#0D2646": "#E9F2FF", "#1E3A5C": "#DCDFE4", "#16304F": "#E9F2FF", "#1C2A44": "#E9F2FF",
+    # lines
+    "#1B2F4B": "#DFE1E6", "#223A5A": "#C1C7D0", "#16273F": "#DFE1E6", "#15263F": "#EBECF0", "#243B5C": "#DFE1E6",
+    "#2C4A73": "#8590A2", "#2A4468": "#C1C7D0",
+    # text
+    "#E6EEF8": "#172B4D", "#F1F6FD": "#172B4D", "#D5E1F2": "#172B4D", "#C9D6E8": "#44546F", "#8CA3C0": "#626F86",
+    "#9FB3CC": "#626F86", "#9FB4D0": "#626F86", "#7F93AD": "#626F86", "#6B7F99": "#8590A2", "#52647B": "#8590A2",
+    "#3E5677": "#A5ADBA", "#B7C6DD": "#0055CC",
+    # accent
+    "#38BDF8": "#0C66E4", "#7DD3FC": "#0055CC", "#7CC4FF": "#0C66E4", "#05101F": "#FFFFFF",
+    # status and severity
+    "#F87171": "#C9372C", "#F5C451": "#946F00", "#A78BFA": "#6E5DC6", "#4ADE80": "#22A06B", "#FB923C": "#C25100",
+    "#F472B6": "#AE4787", "#86EFAC": "#216E4E", "#164A38": "#DCFFF1",
+    "#4A1220": "#FFD5D2", "#F0444F": "#AE2E24", "#5E1F24": "#FFECEB", "#FF9494": "#C9372C",
+    "#5A3A14": "#FFF3E0", "#FFB35C": "#A54800", "#54481A": "#FFF7D6", "#FFE08A": "#7F5F01",
+    # banners and highlights
+    "#2A1010": "#FFECEB", "#6B2A2A": "#FD9891", "#2A2410": "#FFF7D6", "#6B5A1F": "#E2B203", "#0F2A1C": "#DCFFF1",
+    "#1F5A38": "#4BCE97", "#3B2A12": "#FFF7D6", "#1B1405": "#1B1405",
+}
+_HEX = re.compile(r"#[0-9A-Fa-f]{6}\b")
+
+
+def theme_color(value):
+    """The color to use in the current theme for a color the app was designed with."""
+    if THEME["name"] != "light" or not isinstance(value, str):
+        return value
+    return LIGHT_COLORS.get(value.upper(), value)
+
+
+def themed(css):
+    """A stylesheet with its colors switched to the current theme."""
+    if THEME["name"] != "light" or not css:
+        return css
+    css = _HEX.sub(lambda m: LIGHT_COLORS.get(m.group(0).upper(), m.group(0)), css)
+    return css.replace("rgba(56, 189, 248,", "rgba(12, 102, 228,").replace("rgba(56,189,248,", "rgba(12,102,228,")
+
+
+class QColor(QColor):  # noqa: F811  every color painted by the app follows the theme
+    def __init__(self, *args):
+        if len(args) == 1 and isinstance(args[0], str):
+            args = (theme_color(args[0]),)
+        super().__init__(*args)
+
+
+def theme_widget(widget):
+    """Switch one widget's own stylesheet to the current theme, keeping the original to switch back."""
+    css = widget.styleSheet()
+    if THEME["name"] == "light":
+        if not css or widget.property("themedCss") == css:
+            return
+        widget.setProperty("darkCss", css)
+        new = themed(css)
+        widget.setProperty("themedCss", new)
+        if new != css:
+            widget.setStyleSheet(new)
+    elif css and widget.property("themedCss") == css and widget.property("darkCss") is not None:
+        widget.setProperty("themedCss", None)
+        widget.setStyleSheet(widget.property("darkCss"))
+
 from gui.data import live_scan
 from gui.api_conn_page import ApiConnectorPage
 
@@ -56,7 +126,22 @@ QWidget {
 QMainWindow, QWidget#root { background: #0A1424; }
 QDialog, QMessageBox { background: #0F1C31; }
 QToolTip { background: #13233C; color: #E6EEF8; border: 1px solid #223A5A; padding: 4px 8px; }
-QFrame#header { background: #0A1424; border: 0; border-bottom: 1px solid #16273F; }
+QFrame#header { background: #0F1C31; border: 0; border-bottom: 1px solid #1B2F4B; }
+QFrame#sidebar { background: #0C182A; border: 0; border-right: 1px solid #1B2F4B; }
+QPushButton#navItem {
+    background: transparent; border: 0; border-radius: 3px; text-align: left; padding: 8px 12px;
+    color: #C9D6E8; font-size: 17px;
+}
+QPushButton#navItem:hover { background: #13253F; }
+QPushButton#navItem:checked { background: #173553; color: #7CC4FF; font-weight: 600; }
+QPushButton#navRepo {
+    background: transparent; border: 0; border-radius: 3px; text-align: left; padding: 6px 12px 6px 20px;
+    color: #C9D6E8; font-size: 16px;
+}
+QPushButton#navRepo:hover { background: #13253F; }
+QPushButton#navRepo:checked { background: #173553; color: #7CC4FF; }
+QLabel#navSection { color: #8CA3C0; font-size: 14px; font-weight: 600; padding: 14px 12px 4px 12px; }
+QLineEdit#topSearch { padding: 6px 12px; }
 QFrame#card { background: #0F1C31; border: 1px solid #1B2F4B; border-radius: 8px; }
 QFrame#card QLabel { background: transparent; }
 QFrame#card[hover="true"] { border: 1px solid #2C4A73; }
@@ -68,8 +153,8 @@ QLabel#severityDetail { font-size: 16px; }
 QLabel#statsTitle { font-size: 30px; font-weight: 600; }
 QLabel#cardValue { font-size: 30px; font-weight: 600; }
 QPushButton#home {
-    background: transparent; border: 0; color: #E6EEF8; font-size: 32px;
-    font-weight: 700; padding: 0 12px;
+    background: transparent; border: 0; color: #E6EEF8; font-size: 28px;
+    font-weight: 700; padding: 0 8px; text-align: left; min-height: 48px;
 }
 QPushButton#backNavigation, QPushButton#forwardNavigation {
     background: transparent; border: 0; color: #E6EEF8;
@@ -164,7 +249,7 @@ QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 
 
 MIN_WINDOW_SIZE = (1300, 700)
-HOME_BUTTON_PX = 32  # the VulnHunter logo button in the header; keeps its size when zooming
+HOME_BUTTON_PX = 28  # the VulnHunter logo button in the header; keeps its size when zooming
 
 # Severity colours: (row background, text). Shared by the findings list, the tracker and the result card.
 SEVERITY_COLORS = {
@@ -432,24 +517,11 @@ HOME_QSS = """
 }
 #homePage QLabel { background: transparent; }
 
-#homeHeading { font-size: 34px; font-weight: 700; color: #f1f6fd; }
-#homeSub     { font-size: 19px; color: #9fb4d0; }
-#homeNewScan {
-    background: #38bdf8; color: #05101f; border: 0; border-radius: 3px;
-    font-size: 17px; font-weight: 700; padding: 10px 24px;
-}
-#homeNewScan:hover   { background: #7dd3fc; }
-#homeNewScan:pressed { background: #0ea5e9; }
-
-#homePage QPushButton#homeImport {
-    font-size: 17px; padding: 10px 20px;
-}
-QFrame#homeCard { background: #0f1c31; border: 1px solid #1b2f4b; border-radius: 8px; }
-QFrame#homeCard[hover="true"] { border: 1px solid #2c4a73; background: #13253f; }
-#homeCardTitle { font-size: 18px; font-weight: 700; color: #f1f6fd; }
-#homeCount     { font-size: 36px; font-weight: 700; }
-#homeCountName { font-size: 17px; color: #9fb4d0; }
+#homeSection { font-size: 20px; font-weight: 700; color: #f1f6fd; }
 #homeMuted     { font-size: 16px; color: #9fb4d0; }
+#repoName      { font-size: 18px; font-weight: 700; color: #f1f6fd; }
+QFrame#homeCard { background: #0f1c31; border: 1px solid #1b2f4b; border-radius: 6px; }
+QFrame#homeCard[hover="true"] { border: 1px solid #2c4a73; background: #13253f; }
 QPushButton#homeRow {
     background: transparent; border: 0; border-bottom: 1px solid #15263f; border-radius: 0;
     text-align: left; padding: 0;
@@ -457,10 +529,14 @@ QPushButton#homeRow {
 QPushButton#homeRow:hover { background: #13253f; }
 QPushButton#homeLink {
     background: transparent; border: 0; padding: 0; color: #38bdf8; font-size: 16px; font-weight: 600;
-    text-align: left;
 }
 QPushButton#homeLink:hover { color: #7dd3fc; }
-
+QTabBar#forYouTabs { background: #0f1c31; border-radius: 4px; }
+QTabBar#forYouTabs::tab {
+    background: transparent; color: #8ca3c0; padding: 7px 16px; margin: 3px; border: 0; border-radius: 3px;
+}
+QTabBar#forYouTabs::tab:selected { background: #173553; color: #e6eef8; }
+QTabBar#forYouTabs::tab:hover { color: #e6eef8; }
 """
 
 
@@ -567,20 +643,97 @@ def clear_layout(layout):
             widget.deleteLater()
 
 
-class HomePage(QWidget):
-    """A dashboard: the status counts, the open findings that need a look, the last scan and recent activity.
+REPO_TINTS = ("#38BDF8", "#A78BFA", "#4ADE80", "#F5C451", "#FB923C", "#F472B6")
 
-    Every number comes from the scans, findings and activity in the app, through set_data()."""
+
+class RepoCard(ClickableCard):
+    """A repository, like a Jira space: a coloured initial, the name, and when it was last scanned."""
+
+    def __init__(self, repo, subtitle, tint):
+        super().__init__()
+        self.setObjectName("homeCard")
+        self.repo = repo
+        self.setToolTip(f"Show the findings of {repo}")
+        self.setMinimumWidth(240)
+        self.setMaximumWidth(340)
+        initial = QLabel((repo.split("/")[-1][:1] or "?").upper())
+        initial.setFixedSize(40, 40)
+        initial.setAlignment(Qt.AlignCenter)
+        initial.setStyleSheet(f"background: {tint}; color: #05101F; border-radius: 6px; font-size: 20px; font-weight: 700;")
+        self.name = QLabel(breakable(repo.split("/")[-1]))
+        self.name.setObjectName("repoName")
+        self.name.setWordWrap(True)
+        owner = QLabel(breakable(subtitle))
+        owner.setObjectName("homeMuted")
+        owner.setWordWrap(True)
+        box = QVBoxLayout(self)
+        box.setContentsMargins(20, 18, 20, 18)
+        box.setSpacing(6)
+        box.addWidget(initial)
+        box.addSpacing(8)
+        box.addWidget(self.name)
+        box.addWidget(owner)
+
+
+class HomeRow(QPushButton):
+    """One clickable line on the home page: a severity badge, a title and a muted detail on the right."""
+
+    def __init__(self, title, detail="", severity=None):
+        super().__init__()
+        self.setObjectName("homeRow")
+        self.setCursor(Qt.PointingHandCursor)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(8, 10, 8, 10)
+        row.setSpacing(12)
+        if severity:
+            colours = SEVERITY_COLORS.get(severity, ("#1C2A44", "#B7C6DD"))
+            badge = QLabel(severity)
+            badge.setStyleSheet(f"background: {colours[0]}; color: {colours[1]}; border-radius: 3px; "
+                                "padding: 2px 8px; font-size: 14px; font-weight: 600;")
+            badge.setAttribute(Qt.WA_TransparentForMouseEvents)
+            row.addWidget(badge, 0, Qt.AlignVCenter)  # stays one line tall when the title wraps
+        self.title = QLabel(title)
+        self.title.setWordWrap(True)
+        self.title.setAttribute(Qt.WA_TransparentForMouseEvents)
+        row.addWidget(self.title, 1)
+        self.detail = QLabel(detail)
+        self.detail.setObjectName("homeMuted")
+        self.detail.setAttribute(Qt.WA_TransparentForMouseEvents)
+        row.addWidget(self.detail)
+        self.setMinimumHeight(48)
+
+    def sizeHint(self):
+        return self.layout().sizeHint()
+
+    def minimumSizeHint(self):
+        return self.layout().minimumSize()
+
+
+def clear_layout(layout):
+    while layout.count():
+        item = layout.takeAt(0)
+        widget = item.widget()
+        if widget is not None:
+            widget.setParent(None)
+            widget.deleteLater()
+
+
+class HomePage(QWidget):
+    """'For you', like Jira's home: your repositories as cards, then the work that is yours, in tabs.
+
+    No numbers on open. Everything comes from the scans, findings and activity in the app, through set_data()."""
     reports_requested = pyqtSignal()
     new_scan_requested = pyqtSignal()
     findings_requested = pyqtSignal()
+    scans_requested = pyqtSignal()
     import_requested = pyqtSignal()
-    status_requested = pyqtSignal(str)  # a status group: show Findings filtered to it
+    repo_requested = pyqtSignal(str)  # show Findings for one repository
     finding_requested = pyqtSignal(int, str)  # index of the scan in the history, finding id
     record_requested = pyqtSignal(int)  # index of the scan in the history
     getting_started_closed = pyqtSignal()
-    ATTENTION_ROWS = 6
-    ACTIVITY_ROWS = 5
+    TABS = ("Needs review", "Worked on", "Disputed", "Scans")
+    REPO_CARDS = 4
+    ROWS = 25
 
     def __init__(self):
         super().__init__()
@@ -588,106 +741,56 @@ class HomePage(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(HOME_QSS)
         self._history = []
+        self._events = []
 
         self.getting_started = GettingStartedBanner()
         self.getting_started.closed.connect(self.getting_started_closed)
 
-        heading = QLabel("Welcome back, dev")
-        heading.setObjectName("homeHeading")
-        self.summary = QLabel()
-        self.summary.setObjectName("homeSub")
-        self.import_btn = QPushButton("Import results")
-        self.import_btn.setObjectName("homeImport")
-        self.import_btn.setToolTip("Open the results folder of a VulnHunt scan.")
-        self.import_btn.clicked.connect(self.import_requested.emit)
-        self.new_scan_btn = QPushButton("New Scan")
-        self.new_scan_btn.setObjectName("homeNewScan")
-        self.new_scan_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.new_scan_btn.setToolTip("Start a new scan of a repository.")
-        self.new_scan_btn.clicked.connect(self.new_scan_requested.emit)
-        titles = QVBoxLayout()
-        titles.setSpacing(4)
-        titles.addWidget(heading)
-        titles.addWidget(self.summary)
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        top.addLayout(titles, 1)
-        top.addWidget(self.import_btn, 0, Qt.AlignBottom)
-        top.addWidget(self.new_scan_btn, 0, Qt.AlignBottom)
+        repos_title = QLabel("Your repositories")
+        repos_title.setObjectName("homeSection")
+        self.all_scans_link = QPushButton("View all scans")
+        self.all_scans_link.setObjectName("homeLink")
+        self.all_scans_link.setCursor(Qt.PointingHandCursor)
+        self.all_scans_link.clicked.connect(self.scans_requested.emit)
+        repos_head = QHBoxLayout()
+        repos_head.addWidget(repos_title)
+        repos_head.addStretch()
+        repos_head.addWidget(self.all_scans_link)
+        self.repo_cards = QHBoxLayout()
+        self.repo_cards.setSpacing(16)
 
-        # The four status counts. Each opens Findings filtered to that status.
-        self.counts = {}
-        self.count_cards = {}
-        counts_row = QHBoxLayout()
-        counts_row.setSpacing(16)
-        for group in STATUS_GROUPS:
-            card = ClickableCard()
-            card.setObjectName("homeCard")
-            card.setToolTip(f"Show {group.lower()} findings")
-            card.clicked.connect(lambda g=group: self.status_requested.emit(g))
-            number = QLabel("0")
-            number.setObjectName("homeCount")
-            number.setStyleSheet(f"color: {STATUS_COLORS[group]};")
-            name = QLabel(group)
-            name.setObjectName("homeCountName")
-            box = QVBoxLayout(card)
-            box.setContentsMargins(20, 14, 20, 14)
-            box.setSpacing(2)
-            box.addWidget(number)
-            box.addWidget(name)
-            self.counts[group] = number
-            self.count_cards[group] = card
-            counts_row.addWidget(card, 1)
-
-        attention, attention_box = home_card("Needs attention: open findings, worst first")
-        attention.setMinimumHeight(360)
-        self.attention_rows = QVBoxLayout()
-        self.attention_rows.setSpacing(0)
-        self.attention_empty = QLabel()
-        self.attention_empty.setObjectName("homeMuted")
-        self.attention_empty.setWordWrap(True)
-        self.all_findings_link = QPushButton("View all findings  →")
-        self.all_findings_link.setObjectName("homeLink")
-        self.all_findings_link.setCursor(Qt.PointingHandCursor)
-        self.all_findings_link.clicked.connect(self.findings_requested.emit)
-        attention_box.addLayout(self.attention_rows)
-        attention_box.addWidget(self.attention_empty)
-        attention_box.addStretch()
-        attention_box.addWidget(self.all_findings_link)
-
-        last, last_box = home_card("Last scan")
-        self.last_rows = QVBoxLayout()
-        self.last_rows.setSpacing(0)
-        last_box.addLayout(self.last_rows)
-
-        recent, recent_box = home_card("Recent activity")
-        self.activity_rows = QVBoxLayout()
-        self.activity_rows.setSpacing(6)
-        self.reports_link = QPushButton("View reports  →")
-        self.reports_link.setObjectName("homeLink")
-        self.reports_link.setCursor(Qt.PointingHandCursor)
-        self.reports_link.clicked.connect(self.reports_requested.emit)
-        recent_box.addLayout(self.activity_rows)
-        recent_box.addStretch()
-        recent_box.addWidget(self.reports_link)
-
-        side = QVBoxLayout()
-        side.setSpacing(16)
-        side.addWidget(last)
-        side.addWidget(recent, 1)
-        bottom = QHBoxLayout()
-        bottom.setSpacing(16)
-        bottom.addWidget(attention, 3)
-        bottom.addLayout(side, 2)
+        for_you = QLabel("For you")
+        for_you.setObjectName("homeSection")
+        self.tabs = QTabBar()
+        self.tabs.setObjectName("forYouTabs")
+        self.tabs.setDrawBase(False)
+        self.tabs.setExpanding(False)
+        for name in self.TABS:
+            self.tabs.addTab(name)
+        self.tabs.currentChanged.connect(lambda _i: self._fill_rows())
+        tabs_head = QHBoxLayout()
+        tabs_head.addWidget(for_you)
+        tabs_head.addStretch()
+        tabs_head.addWidget(self.tabs)
+        self.rows = QVBoxLayout()
+        self.rows.setSpacing(0)
+        self.empty = QLabel()
+        self.empty.setObjectName("homeMuted")
+        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setWordWrap(True)
+        self.empty.setMinimumHeight(120)
 
         content = QWidget()
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(32, 24, 32, 32)
-        layout.setSpacing(20)
+        layout.setContentsMargins(40, 28, 40, 32)
+        layout.setSpacing(16)
         layout.addWidget(self.getting_started)
-        layout.addLayout(top)
-        layout.addLayout(counts_row)
-        layout.addLayout(bottom)
+        layout.addLayout(repos_head)
+        layout.addLayout(self.repo_cards)
+        layout.addSpacing(16)
+        layout.addLayout(tabs_head)
+        layout.addLayout(self.rows)
+        layout.addWidget(self.empty)
         layout.addStretch(1)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -697,68 +800,83 @@ class HomePage(QWidget):
     def set_getting_started_visible(self, visible):
         self.getting_started.setVisible(visible)
 
+    def show_tab(self, name):
+        self.tabs.setCurrentIndex(self.TABS.index(name))
+
     def set_data(self, history, events):
         """Redraw from the scan history (newest first) and the activity history (newest first)."""
         self._history = list(history)
-        entries = []  # (history index, scan, finding) for the latest scan of each repo
+        self._events = list(events)
+        clear_layout(self.repo_cards)
+        latest = latest_scan_indexes(self._history)
+        for n, (repo, index) in enumerate(list(latest.items())[:self.REPO_CARDS]):
+            scan = self._history[index]
+            owner = repo.rpartition("/")[0]
+            card = RepoCard(repo, f"{owner + '  |  ' if owner else ''}Last scan {scan.date}", REPO_TINTS[n % len(REPO_TINTS)])
+            card.clicked.connect(lambda r=repo: self.repo_requested.emit(r))
+            self.repo_cards.addWidget(card, 1)
+        if not latest:
+            none = QLabel("No repositories yet. Start a scan or import results.")
+            none.setObjectName("homeMuted")
+            self.repo_cards.addWidget(none)
+        self.repo_cards.addStretch(1)
+        self._fill_rows()
+
+    def _latest_entries(self):
+        """(history index, scan, finding) for the latest scan of each repo."""
+        entries = []
         for index in latest_scan_indexes(self._history).values():
             scan = self._history[index]
             entries += [(index, scan, finding) for finding in scan.findings]
-        counts = Counter(status_group(f.status) for _i, _s, f in entries)
-        for group, label in self.counts.items():
-            label.setText(str(counts.get(group, 0)))
+        return entries
 
-        open_entries = [e for e in entries if status_group(e[2].status) == "Open"]
-        repos = {scan.repo for _i, scan, _f in open_entries}
-        if not self._history:
-            self.summary.setText("No scans yet. Start a scan or import results to fill this page.")
+    def _finding_row(self, index, scan, finding, detail):
+        row = HomeRow(f"{finding.id}  {finding.title}", detail, finding.severity)
+        row.setToolTip(f"{scan.repo}  |  {finding.location}\nClick to open it in its scan.")
+        row.clicked.connect(lambda _c=False, i=index, f=finding.id: self.finding_requested.emit(i, f))
+        return row
+
+    def rows_shown(self):
+        return [self.rows.itemAt(i).widget() for i in range(self.rows.count())]
+
+    def _fill_rows(self):
+        clear_layout(self.rows)
+        tab = self.TABS[self.tabs.currentIndex()]
+        entries = self._latest_entries()
+        rows = []
+        if tab == "Needs review":
+            open_entries = sorted((e for e in entries if status_group(e[2].status) == "Open"),
+                                  key=lambda e: (severity_rank(e[2].severity), e[1].repo, e[2].id))
+            rows = [self._finding_row(i, s, f, s.repo) for i, s, f in open_entries]
+            empty = "Nothing needs review. Open findings from your scans show up here."
+        elif tab == "Worked on":
+            by_key = {(s.repo, f.id): (i, s, f) for i, s, f in entries}
+            seen = set()
+            for event in self._events:
+                key = (event.repo, event.finding_id)
+                if event.finding_id and key in by_key and key not in seen:
+                    seen.add(key)
+                    i, s, f = by_key[key]
+                    rows.append(self._finding_row(i, s, f, f"{f.status}  |  {activity.when_label(event)}"))
+            empty = "Nothing yet. Findings you accept, verify or dispute show up here."
+        elif tab == "Disputed":
+            disputed = [e for e in entries if status_group(e[2].status) == "Disputed"]
+            rows = [self._finding_row(i, s, f, f.reason or "No reason given") for i, s, f in disputed]
+            empty = "No disputed findings."
         else:
-            n = len(open_entries)
-            self.summary.setText(f"{n} open {'finding' if n == 1 else 'findings'} across {len(repos)} "
-                                 f"{'repository' if len(repos) == 1 else 'repositories'}")
-
-        clear_layout(self.attention_rows)
-        open_entries.sort(key=lambda e: (severity_rank(e[2].severity), e[1].repo, e[2].id))
-        for index, scan, finding in open_entries[:self.ATTENTION_ROWS]:
-            row = HomeRow(f"{finding.id}  {finding.title}", scan.repo, finding.severity)
-            row.setToolTip(f"{finding.location}\nClick to open it in its scan.")
-            row.clicked.connect(lambda _c=False, i=index, f=finding.id: self.finding_requested.emit(i, f))
-            self.attention_rows.addWidget(row)
-        more = len(open_entries) - self.ATTENTION_ROWS
-        self.attention_empty.setText("No open findings." if not open_entries else
-                                     f"{more} more open {'finding' if more == 1 else 'findings'}." if more > 0 else "")
-        self.attention_empty.setVisible(not open_entries or more > 0)
-
-        clear_layout(self.last_rows)
-        if self._history:
-            # The most recent date wins; scans on the same day (or without a date) keep the history's newest-first order.
-            dated = [(stats.parse_date(r.date), -i) for i, r in enumerate(self._history)]
-            newest = max(range(len(self._history)), key=lambda i: (dated[i][0] is not None, dated[i][0] or 0, dated[i][1]))
-            scan = self._history[newest]
-            n = len(scan.findings)
-            row = HomeRow(scan.repo, f"{n} {'finding' if n == 1 else 'findings'}")
-            row.setToolTip("Open this scan")
-            row.clicked.connect(lambda _c=False, i=newest: self.record_requested.emit(i))
-            self.last_rows.addWidget(row)
-            note = QLabel(f"{scan.model}  |  {scan.mode}  |  {scan.date}")
-            note.setObjectName("homeMuted")
-            self.last_rows.addWidget(note)
-        else:
-            empty = QLabel("No scans yet.")
-            empty.setObjectName("homeMuted")
-            self.last_rows.addWidget(empty)
-
-        clear_layout(self.activity_rows)
-        for event in activity.recent(events, self.ACTIVITY_ROWS):
-            line = QLabel(f"{activity.when_label(event)}   {event.text}")
-            line.setObjectName("homeMuted")
-            line.setWordWrap(True)
-            self.activity_rows.addWidget(line)
-        if not events:
-            empty = QLabel("Nothing yet. Scans, imports and decisions show up here.")
-            empty.setObjectName("homeMuted")
-            empty.setWordWrap(True)
-            self.activity_rows.addWidget(empty)
+            for index, scan in enumerate(self._history):
+                n = len(scan.findings)
+                row = HomeRow(scan.repo, f"{scan.model}  |  {scan.mode}  |  {scan.date}  |  "
+                                         f"{n} {'finding' if n == 1 else 'findings'}")
+                row.setToolTip("Open this scan")
+                row.clicked.connect(lambda _c=False, i=index: self.record_requested.emit(i))
+                rows.append(row)
+            empty = "No scans yet. Start a scan or import results."
+        for row in rows[:self.ROWS]:
+            self.rows.addWidget(row)
+        more = len(rows) - self.ROWS
+        self.empty.setText(empty if not rows else f"{more} more. Open Findings to see them all." if more > 0 else "")
+        self.empty.setVisible(not rows or more > 0)
 
 
 def chart_font(px, bold=False):
@@ -966,11 +1084,19 @@ class AgentTimeline(QWidget):
 STATUS_COLORS = {"Open": "#F87171", "In progress": "#F5C451", "Disputed": "#A78BFA", "Done": "#4ADE80"}
 
 
+STATUS_LEGENDS = []  # every legend, so a theme change can redraw its colours
+
+
+def legend_html():
+    return "   ".join(f'<span style="color:{theme_color(colour)}">■</span> {name}' for name, colour in STATUS_COLORS.items())
+
+
 def status_legend():
     """A one-line colour key for the four status groups."""
-    label = QLabel("   ".join(f'<span style="color:{colour}">■</span> {name}' for name, colour in STATUS_COLORS.items()))
+    label = QLabel(legend_html())
     label.setTextFormat(Qt.RichText)
     label.setObjectName("muted")
+    STATUS_LEGENDS.append(label)
     return label
 
 
@@ -2330,13 +2456,39 @@ def save_dispute(settings, repo, finding):
     settings.sync()
 
 
+STATUSES_KEY = "findings/statuses"
+SAVED_STATUSES = ("Fix accepted", "Verified")  # decisions kept between sessions, besides disputes
+
+
+def load_statuses(settings):
+    """{'repo|finding id': status} for findings accepted or verified in earlier sessions."""
+    try:
+        data = json.loads(settings.value(STATUSES_KEY, "{}", type=str) or "{}")
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and v in SAVED_STATUSES}
+
+
+def save_status(settings, repo, finding):
+    statuses = load_statuses(settings)
+    statuses[f"{repo_name(repo)}|{finding.id}"] = finding.status
+    settings.setValue(STATUSES_KEY, json.dumps(statuses))
+    settings.sync()
+
+
 def apply_disputes(settings, repo, findings):
-    """Mark findings that were disputed in an earlier session (same repo and id)."""
+    """Bring back the decisions made in earlier sessions (same repo and id): disputes, accepted fixes, verifications."""
     disputes = load_disputes(settings)
+    statuses = load_statuses(settings)
     for finding in findings:
-        saved = disputes.get(f"{repo_name(repo)}|{finding.id}")
+        key = f"{repo_name(repo)}|{finding.id}"
+        saved = disputes.get(key)
         if isinstance(saved, dict):
             apply_decision(finding, "Disputed", str(saved.get("reason", "")), str(saved.get("note", "")))
+        elif key in statuses:
+            finding.status = statuses[key]
 
 
 class StatusPill(QLabel):
@@ -3550,6 +3702,8 @@ class ScanPage(QWidget):
             return
         bottom = self.table.rowViewportPosition(self._detail_row) + self.table.rowHeight(self._detail_row)
         overflow = bottom - self.table.viewport().height()
+        # Never scroll the finding's own row out of view: a tall panel shows its top first.
+        overflow = min(overflow, self.table.rowViewportPosition(self._detail_row - 1))
         if overflow > 0:
             bar = self.table.verticalScrollBar()
             bar.setValue(bar.value() + overflow)
@@ -3878,6 +4032,14 @@ class ScanPage(QWidget):
                 self.table.setItem(row, col, item)
         self.table.resizeRowsToContents()
 
+    def retheme(self):
+        """Draw the findings again in the current theme's colors, keeping the open details."""
+        expanded = self._expanded.id if self._expanded is not None else None
+        self._resort()
+        self.tracker.update_counts(self._findings)
+        if expanded:
+            self.select_finding(expanded)
+
     def _resort(self):
         current = self._current_finding()
         self._collapse()
@@ -3967,21 +4129,31 @@ class MainWindow(QMainWindow):
         self.api_popover = None
         self.connected_provider = None
 
-        # Shared header: sample tag on the left, the home button centred, API status and help on the right.
+        # Top bar, like Jira's: the logo, search, New scan, then the API status, theme and help on the right.
         header = QFrame()
         header.setObjectName("header")
-        header.setFixedHeight(72)
+        header.setFixedHeight(64)
         home = QPushButton("VulnHunter")
         home.setObjectName("home")
-        home.setMinimumSize(360, 56)
+        home.setMinimumSize(220, 48)
         home.setCursor(Qt.PointingHandCursor)
+        home.setToolTip("For you")
         home.clicked.connect(self.show_home)
         self.home_button = home
-
         self.sample_tag = QLabel("Sample data")
         self.sample_tag.setObjectName("sampleTag")
-        self.sample_tag.setToolTip("Scans marked Imported were read from real results folders. "
+        self.sample_tag.setToolTip("Scans marked Imported or Live were read from real results folders. "
                                    "Every other scan and chart uses invented sample data.")
+        self.search = QLineEdit()
+        self.search.setObjectName("topSearch")
+        self.search.setPlaceholderText("Search findings, repositories, CWEs")
+        self.search.setMaximumWidth(720)
+        self.search.setClearButtonEnabled(True)
+        self.search.returnPressed.connect(self.search_findings)
+        self.new_scan_button = QPushButton("+  New scan")
+        self.new_scan_button.setObjectName("primary")
+        self.new_scan_button.setCursor(Qt.PointingHandCursor)
+        self.new_scan_button.clicked.connect(self.new_scan)
         self.status_pill = StatusPill()
         self.status_pill.clicked.connect(self.show_api_settings)
         self.help_button = QPushButton("?")
@@ -3989,34 +4161,82 @@ class MainWindow(QMainWindow):
         self.help_button.setCursor(Qt.PointingHandCursor)
         self.help_button.setToolTip("Getting started")
         self.help_button.clicked.connect(self.show_getting_started)
-        status_cluster = QWidget()
-        status_layout = QHBoxLayout(status_cluster)
-        status_layout.setContentsMargins(0, 0, 0, 0)
-        status_layout.setSpacing(8)
-        status_layout.addWidget(self.status_pill)
-        status_layout.addWidget(self.help_button)
-
-        # Equal stretch on both sides keeps the home button centred.
+        self.theme_button = QPushButton()
+        self.theme_button.setObjectName("iconButton")
+        self.theme_button.setCursor(Qt.PointingHandCursor)
+        self.theme_button.clicked.connect(self.toggle_theme)
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(24, 0, 24, 0)
-        header_layout.addWidget(self.sample_tag, 1, Qt.AlignLeft | Qt.AlignVCenter)
-        header_layout.addWidget(home, 0)
-        header_layout.addWidget(status_cluster, 1, Qt.AlignRight | Qt.AlignVCenter)
+        header_layout.setContentsMargins(16, 0, 16, 0)
+        header_layout.setSpacing(12)
+        centred = Qt.AlignVCenter  # small pills keep their own height instead of filling the bar
+        header_layout.addWidget(home, 0, centred)
+        header_layout.addWidget(self.sample_tag, 0, centred)
+        header_layout.addSpacing(24)
+        header_layout.addWidget(self.search, 1, centred)
+        header_layout.addWidget(self.new_scan_button, 0, centred)
+        header_layout.addStretch()
+        header_layout.addWidget(self.status_pill, 0, centred)
+        header_layout.addWidget(self.theme_button, 0, centred)
+        header_layout.addWidget(self.help_button, 0, centred)
+        self.header_layout = header_layout
 
+        # Sidebar, like Jira's: the places, then each repository.
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(260)
+        self.nav = {}
+        side = QVBoxLayout(sidebar)
+        side.setContentsMargins(12, 16, 12, 16)
+        side.setSpacing(2)
+        for name, action in (("For you", self.show_home), ("Findings", self.show_findings_list),
+                             ("Board", self.show_board), ("Scan runs", self.show_history),
+                             ("Reports", self.show_reports)):
+            button = QPushButton(name)
+            button.setObjectName("navItem")
+            button.setCheckable(True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda _c=False, a=action: a())
+            side.addWidget(button)
+            self.nav[name] = button
+        repos_label = QLabel("Repositories")
+        repos_label.setObjectName("navSection")
+        side.addWidget(repos_label)
+        self.nav_repos = QVBoxLayout()
+        self.nav_repos.setSpacing(2)
+        side.addLayout(self.nav_repos)
+        self.nav_import = QPushButton("+  Import results")
+        self.nav_import.setObjectName("homeLink")
+        self.nav_import.setStyleSheet("padding: 8px 12px; text-align: left; background: transparent; border: 0; "
+                                      "color: #38BDF8; font-weight: 600;")
+        self.nav_import.setCursor(Qt.PointingHandCursor)
+        self.nav_import.clicked.connect(lambda: self.import_results())
+        side.addWidget(self.nav_import)
+        side.addStretch()
+        self.repo_nav = {}
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(sidebar)
+        body.addWidget(self.stack, 1)
         root = QWidget()
         root.setObjectName("root")
         layout = QVBoxLayout(root)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(header)
-        layout.addWidget(self.stack, 1)
+        layout.addLayout(body, 1)
         self.setCentralWidget(root)
 
         self.home_page.new_scan_requested.connect(self.new_scan)
         self.home_page.import_requested.connect(self.import_results)
-        self.home_page.status_requested.connect(self.show_findings_with_status)
+        self.home_page.scans_requested.connect(self.show_history)
+        self.home_page.repo_requested.connect(self.show_repo_findings)
         self.home_page.finding_requested.connect(self.open_finding)
         self.home_page.record_requested.connect(self.open_record)
+        self.findings_page.tabs.currentChanged.connect(lambda _i: self._sync_nav())
+        for button in self.findings_page.view_buttons.values():
+            button.clicked.connect(lambda _c=False: self._sync_nav())
         self.history_page.scan_delete_requested.connect(self.delete_scan)
         self.scan_page.back_requested.connect(self._leave_scan)
         self.findings_page.new_scan_requested.connect(self.new_scan)
@@ -4042,7 +4262,10 @@ class MainWindow(QMainWindow):
         self.reports_page.set_history(self.history)
         self.reports_page.set_activity(self.activity)
         self.home_page.set_data(self.history, self.activity)
-        self._apply_zoom(self.DEFAULT_ZOOM)
+        self._refresh_nav_repos()
+        self._sync_nav()
+        saved = self.app_settings.value(THEME_KEY, "dark", type=str)
+        self.set_theme(saved if saved in ("dark", "light") else "dark", save=False)
 
     def show_home(self):
         self._navigate_to(self.HOME)
@@ -4053,17 +4276,81 @@ class MainWindow(QMainWindow):
     def show_findings(self):
         self.findings_page.show_tab(0)
         self._navigate_to(self.FINDINGS)
+        self._sync_nav()
+
+    def show_findings_list(self):
+        self.findings_page.set_view("List")
+        self.show_findings()
+
+    def show_board(self):
+        self.findings_page.set_view("Board")
+        self.show_findings()
 
     def show_findings_with_status(self, group):
-        """Open Findings as a list filtered to one status (a count on the home page was clicked)."""
+        """Open Findings as a list filtered to one status."""
         self.findings_page.refresh(self.history)
         self.findings_page.set_view("List")
         self.findings_page.set_status_filter(group)
         self.show_findings()
 
+    def show_repo_findings(self, repo):
+        """Open Findings for one repository (a repository in the sidebar or on the home page was clicked)."""
+        page = self.findings_page
+        page.refresh(self.history)
+        page.repo_filter.setCurrentText(repo)
+        page.set_status_filter(None)
+        self.show_findings()
+        self._sync_nav(repo)
+
+    def search_findings(self):
+        """Search from the top bar: show every finding that matches, across all repositories."""
+        page = self.findings_page
+        page.refresh(self.history)
+        page.repo_filter.setCurrentIndex(0)
+        page.set_status_filter(None)
+        page.search.setText(self.search.text().strip())
+        self.show_findings()
+
+    def _refresh_nav_repos(self):
+        clear_layout(self.nav_repos)
+        self.repo_nav = {}
+        for repo in latest_scan_indexes(self.history):
+            button = QPushButton(repo.split("/")[-1])
+            button.setObjectName("navRepo")
+            button.setCheckable(True)
+            button.setToolTip(repo)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda _c=False, r=repo: self.show_repo_findings(r))
+            self.nav_repos.addWidget(button)
+            self.repo_nav[repo] = button
+
+    def _sync_nav(self, repo=None):
+        """Highlight where you are in the sidebar."""
+        index = self.stack.currentIndex()
+        page = self.findings_page
+        current = None
+        if index == self.HOME:
+            current = "For you"
+        elif index == self.REPORTS:
+            current = "Reports"
+        elif index == self.FINDINGS:
+            if page.tabs.currentIndex() == 1:
+                current = "Scan runs"
+            else:
+                current = "Board" if page.view.currentIndex() == 1 else "Findings"
+        if repo is None and index == self.FINDINGS and page.tabs.currentIndex() == 0 \
+                and page.repo_filter.currentText() != ALL_REPOS:
+            repo = page.repo_filter.currentText()
+        for name, button in self.nav.items():
+            button.setChecked(name == current and repo is None)
+        for name, button in self.repo_nav.items():
+            button.setChecked(name == repo)
+
     def _on_page_changed(self, index):
-        if index == self.HOME:  # the dashboard follows every scan and decision
+        if index == self.HOME:  # For you follows every scan and decision
             self.home_page.set_data(self.history, self.activity)
+        self._refresh_nav_repos()
+        self._sync_nav()
         if index == self.FINDINGS:  # decisions made in a scan show up on the board
             self.findings_page.refresh(self.history)
         elif index == self.REPORTS:  # and in the numbers
@@ -4087,6 +4374,8 @@ class MainWindow(QMainWindow):
     def _on_finding_changed(self, repo, finding):
         if finding.decision == "Disputed":  # disputes are remembered between sessions
             save_dispute(self.app_settings, repo, finding)
+        elif finding.status in SAVED_STATUSES:  # and so are accepted fixes and verifications
+            save_status(self.app_settings, repo, finding)
         event = activity.finding_event(repo, finding)
         last = activity.for_finding(self.activity, repo, finding.id, 1)
         if event is not None and not (last and last[0].kind == event.kind and last[0].text == event.text):
@@ -4148,6 +4437,7 @@ class MainWindow(QMainWindow):
     def show_history(self):
         self.findings_page.show_tab(1)
         self._navigate_to(self.FINDINGS)
+        self._sync_nav()
 
     def new_scan(self):
         self._set_scan_origin(1)
@@ -4214,6 +4504,7 @@ class MainWindow(QMainWindow):
         self.reports_page.set_history(self.history)
         self.reports_page.set_agent_runs(self.agent_runs)
         self.log_event(activity.scan_event(record))
+        self._history_changed()
         self.open_record(0)
         return record
 
@@ -4294,6 +4585,13 @@ class MainWindow(QMainWindow):
             self.history_page.refresh(self.history)
             self.findings_page.refresh(self.history)
             self.reports_page.set_history(self.history)
+            self._history_changed()
+
+    def _history_changed(self):
+        """A scan was added, imported or deleted: the sidebar's repositories and For you follow."""
+        self._refresh_nav_repos()
+        self._sync_nav()
+        self.home_page.set_data(self.history, self.activity)
 
     def closeEvent(self, event):
         self.scan_page.shutdown()  # a live scan must not outlive the window
@@ -4304,6 +4602,7 @@ class MainWindow(QMainWindow):
         self.history_page.refresh(self.history)
         self.reports_page.set_history(self.history)  # a new scan, possibly of a new repo, changes every number
         self.log_event(activity.scan_event(record))
+        self._history_changed()
         if record.mode == "Live" and record.source:  # a live scan's report is on disk: bring it back next launch
             save_import_folders(self.app_settings, [record.source] + load_import_folders(self.app_settings))
             meta = load_live_meta(self.app_settings)
@@ -4314,14 +4613,48 @@ class MainWindow(QMainWindow):
         bounded_zoom = max(self.MIN_ZOOM, min(self.MAX_ZOOM, zoom))
         return round(bounded_zoom, 2)
 
+    def toggle_theme(self):
+        self.set_theme("dark" if THEME["name"] == "light" else "light")
+
+    def set_theme(self, name, save=True):
+        """Switch every page between the dark and light theme, and remember the choice."""
+        THEME["name"] = name
+        if save:
+            self.app_settings.setValue(THEME_KEY, name)
+            self.app_settings.sync()
+        light = name == "light"
+        self.theme_button.setText("☾" if light else "☀")
+        self.theme_button.setToolTip("Switch to the dark theme" if light else "Switch to the light theme")
+        self._apply_zoom(self._zoom)
+        for widget in self.findChildren(QWidget):
+            theme_widget(widget)
+        # Table rows and charts pick their colors when drawn: draw them again.
+        self.history_page.refresh(self.history)
+        self.findings_page.refresh(self.history)
+        self.reports_page.set_history(self.history)
+        self.reports_page.set_agent_runs(self.agent_runs)
+        self.home_page.set_data(self.history, self.activity)
+        self.scan_page.retheme()
+        for label in list(STATUS_LEGENDS):
+            try:
+                label.setText(legend_html())
+            except RuntimeError:  # that legend's page was closed
+                STATUS_LEGENDS.remove(label)
+        for widget in self.findChildren(QWidget):
+            widget.update()
+
     def _apply_zoom(self, target_zoom):
         self._zoom = self._clamp_zoom(target_zoom)
-        stylesheet = zoom_stylesheet(self._zoom)
+        stylesheet = themed(zoom_stylesheet(self._zoom))
         if self.styleSheet() != stylesheet:
             self.setStyleSheet(stylesheet)
-        self.home_page.setStyleSheet(scaled_stylesheet(HOME_QSS, self._zoom))
+        self.home_page.setStyleSheet(themed(scaled_stylesheet(HOME_QSS, self._zoom)))
         for table in self.findChildren(QTableWidget):
             table.resizeRowsToContents()
+        # The logo never gets cut off, whatever the font turns out to be.
+        logo = self.home_button
+        logo.ensurePolished()
+        logo.setMinimumWidth(max(220, logo.fontMetrics().horizontalAdvance(logo.text()) + 32))
 
     def zoom_in(self):
         target_zoom = self._clamp_zoom(self._zoom + self.ZOOM_STEP)
@@ -4382,6 +4715,9 @@ class MainWindow(QMainWindow):
             popover.close()
 
     def eventFilter(self, obj, event):
+        if THEME["name"] == "light" and event.type() in (QEvent.StyleChange, QEvent.Polish) \
+                and isinstance(obj, QWidget) and obj.styleSheet():
+            theme_widget(obj)
         if event.type() == QEvent.MouseButtonPress:
             self._close_popover_on_outside_click(event)
         if event.type() == QEvent.KeyPress and self._handle_navigation_shortcut(event):

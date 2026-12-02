@@ -1,6 +1,6 @@
-"""Tests for the home dashboard: every number and row comes from the scans, findings and activity in the app."""
+"""Tests for the Jira-style shell and the For you home page.
 
-from dataclasses import replace
+Every card and row comes from the scans, findings and activity in the app. Nothing is counted on the home page."""
 
 import pytest
 from PyQt5.QtCore import QSettings
@@ -20,81 +20,160 @@ def qapp():
     yield app
 
 
-def f(fid, severity, status):
-    return Finding(fid, severity, f"title {fid}", "a.py:1", status, "CWE-78")
+def f(fid, severity, status, reason=""):
+    return Finding(fid, severity, f"title {fid}", "a.py:1", status, "CWE-78", reason=reason)
 
 
 def scan(repo, findings, date="Nov 30, 2026", model="Claude Opus", mode="Live"):
     return ScanRecord(repo, model, mode, date, findings, [])
 
 
-def test_an_empty_app_says_so_instead_of_showing_zeros_without_context(qapp):
+def titles(home):
+    return [row.title.text() for row in home.rows_shown()]
+
+
+HISTORY = [scan("org/api", [f("V-1", "Low", "Open"), f("V-2", "High", "Open"), f("V-3", "Medium", "Verified")]),
+           scan("org/web", [f("V-4", "High+", "Open"), f("V-5", "Low", "Disputed", "False positive"),
+                            f("V-6", "High", "PR open")], date="Nov 29, 2026"),
+           scan("org/api", [f("V-9", "High+", "Open")], date="Nov 1, 2026")]
+
+
+def test_an_empty_app_explains_itself(qapp):
     home = gui.HomePage()
     home.set_data([], [])
-    assert [home.counts[g].text() for g in ("Open", "In progress", "Disputed", "Done")] == ["0", "0", "0", "0"]
-    assert home.summary.text().startswith("No scans yet")
-    assert home.attention_rows.count() == 0 and home.attention_empty.text() == "No open findings."
+    assert home.rows_shown() == [] and home.empty.text().startswith("Nothing needs review")
+    assert home.repo_cards.itemAt(0).widget().text().startswith("No repositories yet")
 
 
-def test_counts_and_the_open_list_use_only_the_latest_scan_of_each_repo(qapp):
-    old = scan("org/api", [f("V-9", "High+", "Open")], date="Nov 1, 2026")
-    history = [scan("org/api", [f("V-1", "Low", "Open"), f("V-2", "High", "Open"), f("V-3", "Medium", "Verified")]),
-               scan("org/web", [f("V-4", "High+", "Open"), f("V-5", "Low", "Disputed"), f("V-6", "High", "PR open")]),
-               old]
+def test_repository_cards_are_the_latest_scan_of_each_repo(qapp):
     home = gui.HomePage()
-    home.set_data(history, [])
-    assert [home.counts[g].text() for g in ("Open", "In progress", "Disputed", "Done")] == ["3", "1", "1", "1"]
-    assert home.summary.text() == "3 open findings across 2 repositories"
-    titles = [home.attention_rows.itemAt(i).widget().title.text() for i in range(home.attention_rows.count())]
-    assert titles == ["V-4  title V-4", "V-2  title V-2", "V-1  title V-1"]  # worst first; V-9 is from an old scan
-    assert home.attention_empty.isHidden()
+    home.set_data(HISTORY, [])
+    cards = [home.repo_cards.itemAt(i).widget() for i in range(home.repo_cards.count() - 1)]
+    assert [c.repo for c in cards] == ["org/api", "org/web"]
+    assert "Last scan Nov 30, 2026" in cards[0].findChild(gui.QLabel, "homeMuted").text()
 
 
-def test_long_lists_are_cut_with_a_count_of_the_rest(qapp):
-    findings = [f(f"V-{i}", "Low", "Open") for i in range(9)]
+def test_needs_review_lists_open_findings_worst_first_from_latest_scans_only(qapp):
     home = gui.HomePage()
-    home.set_data([scan("org/api", findings)], [])
-    assert home.attention_rows.count() == home.ATTENTION_ROWS
-    assert home.attention_empty.text() == "3 more open findings." and not home.attention_empty.isHidden()
+    home.set_data(HISTORY, [])
+    assert home.TABS[home.tabs.currentIndex()] == "Needs review"
+    assert titles(home) == ["V-4  title V-4", "V-2  title V-2", "V-1  title V-1"]  # V-9 is from an older scan
 
 
-def test_last_scan_and_recent_activity_come_from_the_history(qapp):
+def test_worked_on_follows_the_activity_newest_first_once_per_finding(qapp):
     home = gui.HomePage()
-    events = [ac.make_event("verified", "org/api", "V-1", f"V-1 verified {i}") for i in range(8)]
-    home.set_data([scan("org/api", [f("V-1", "Low", "Open")], model="DeepSeek", mode="Imported")], events)
-    assert home.last_rows.itemAt(0).widget().title.text() == "org/api"
-    assert home.last_rows.itemAt(1).widget().text() == "DeepSeek  |  Imported  |  Nov 30, 2026"
-    assert home.activity_rows.count() == home.ACTIVITY_ROWS
-    assert home.activity_rows.itemAt(0).widget().text().endswith("V-1 verified 0")
+    events = [ac.make_event("verified", "org/api", "V-3", "V-3 verified"),
+              ac.make_event("disputed", "org/web", "V-5", "V-5 disputed"),
+              ac.make_event("fix_accepted", "org/api", "V-3", "V-3 fix accepted"),
+              ac.make_event("scan", "org/api", "", "Scan finished")]
+    home.set_data(HISTORY, events)
+    home.show_tab("Worked on")
+    assert titles(home) == ["V-3  title V-3", "V-5  title V-5"]
+    assert home.rows_shown()[0].detail.text().startswith("Verified  |  ")
 
 
-def test_clicks_open_the_right_finding_scan_and_filtered_list(qapp, tmp_path):
+def test_disputed_and_scans_tabs(qapp):
+    home = gui.HomePage()
+    home.set_data(HISTORY, [])
+    home.show_tab("Disputed")
+    assert titles(home) == ["V-5  title V-5"] and home.rows_shown()[0].detail.text() == "False positive"
+    home.show_tab("Scans")
+    assert titles(home) == ["org/api", "org/web", "org/api"]
+    assert home.rows_shown()[1].detail.text() == "Claude Opus  |  Live  |  Nov 29, 2026  |  3 findings"
+
+
+def test_long_lists_say_how_many_more(qapp):
+    home = gui.HomePage()
+    home.set_data([scan("org/api", [f(f"V-{i}", "Low", "Open") for i in range(home.ROWS + 4)])], [])
+    assert len(home.rows_shown()) == home.ROWS and home.empty.text() == "4 more. Open Findings to see them all."
+
+
+def test_sidebar_navigates_and_highlights_where_you_are(qapp, tmp_path):
+    window = MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    assert window.nav["For you"].isChecked()
+    window.nav["Board"].click()
+    assert window.stack.currentIndex() == window.FINDINGS and window.findings_page.view.currentIndex() == 1
+    assert window.nav["Board"].isChecked() and not window.nav["For you"].isChecked()
+    window.nav["Findings"].click()
+    assert window.findings_page.view.currentIndex() == 0 and window.nav["Findings"].isChecked()
+    window.nav["Scan runs"].click()
+    assert window.findings_page.tabs.currentIndex() == 1 and window.nav["Scan runs"].isChecked()
+    window.nav["Reports"].click()
+    assert window.stack.currentIndex() == window.REPORTS and window.nav["Reports"].isChecked()
+    repo = window.history[0].repo
+    window.repo_nav[repo].click()
+    assert window.findings_page.repo_filter.currentText() == repo and window.repo_nav[repo].isChecked()
+    assert not any(button.isChecked() for button in window.nav.values())
+    window.home_button.click()
+    assert window.stack.currentIndex() == window.HOME and window.nav["For you"].isChecked()
+
+
+def test_top_bar_search_finds_across_all_repos(qapp, tmp_path):
+    window = MainWindow(settings=QSettings(str(tmp_path / "q.ini"), QSettings.IniFormat))
+    window.findings_page.refresh(window.history)
+    window.findings_page.repo_filter.setCurrentIndex(1)
+    window.search.setText("CWE-22")
+    window.search.returnPressed.emit()
+    page = window.findings_page
+    assert window.stack.currentIndex() == window.FINDINGS and page.search.text() == "CWE-22"
+    assert page.repo_filter.currentText() == gui.ALL_REPOS
+    assert page._shown and all("CWE-22" in e[2].cwe for e in page._shown)
+
+
+def test_home_rows_open_the_finding_and_follow_decisions(qapp, tmp_path):
     window = MainWindow(settings=QSettings(str(tmp_path / "h.ini"), QSettings.IniFormat))
     home = window.home_page
-    first = home.attention_rows.itemAt(0).widget()
+    before = len(home.rows_shown())
+    first = home.rows_shown()[0]
     first.click()
-    assert window.stack.currentIndex() == window.SCAN and window.scan_page.panel is not None
+    assert window.stack.currentIndex() == window.SCAN
     assert first.title.text().startswith(window.scan_page.panel.finding.id)
-
-    window.show_home()
-    home.last_rows.itemAt(0).widget().click()
-    assert window.stack.currentIndex() == window.SCAN and window.scan_page.breadcrumb.current.text() == window.history[0].repo
-
-    window.findings_page.set_view("Board")
-    window.show_home()
-    home.count_cards["Open"].clicked.emit()
-    page = window.findings_page
-    assert window.stack.currentIndex() == window.FINDINGS and page.view.currentIndex() == 0  # the list, not the board
-    assert page._shown and all(gui.status_group(e[2].status) == "Open" for e in page._shown)
-    assert page.chips["Open"].isChecked()
-
-
-def test_the_dashboard_follows_new_decisions_when_you_come_back(qapp, tmp_path):
-    window = MainWindow(settings=QSettings(str(tmp_path / "d.ini"), QSettings.IniFormat))
-    home = window.home_page
-    before = int(home.counts["Open"].text())
-    home.attention_rows.itemAt(0).widget().click()
     window.scan_page.panel.accept_btn.click()
     window.show_home()
-    assert int(home.counts["Open"].text()) == before - 1
-    assert "fix accepted" in home.activity_rows.itemAt(0).widget().text()
+    assert len(home.rows_shown()) == before - 1  # no longer needs review
+    home.show_tab("Worked on")
+    assert home.rows_shown()[0].detail.text().startswith("Fix accepted")
+
+
+def test_new_repositories_appear_in_the_sidebar(qapp, tmp_path):
+    window = MainWindow(settings=QSettings(str(tmp_path / "n.ini"), QSettings.IniFormat))
+    window.add_record(scan("org/brand-new", [f("V-1", "Low", "Open")]))
+    window.show_home()
+    assert "org/brand-new" in window.repo_nav
+
+
+def test_the_theme_switches_everything_and_is_remembered(qapp, tmp_path):
+    ini = str(tmp_path / "t.ini")
+    window = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
+    assert gui.THEME["name"] == "dark" and "#0A1424" in window.styleSheet()
+    window.theme_button.click()
+    try:
+        assert gui.THEME["name"] == "light"
+        assert "#0A1424" not in window.styleSheet() and "#FFFFFF" in window.styleSheet()
+        assert gui.QColor("#38BDF8").name().upper() == "#0C66E4"  # painted colors follow too
+        card = window.home_page.repo_cards.itemAt(0).widget()
+        initial = card.findChildren(gui.QLabel)[0]
+        assert "#0C66E4" in initial.styleSheet()  # a widget's own style follows
+        assert "#C9372C" in gui.STATUS_LEGENDS[-1].text()
+        again = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
+        assert gui.THEME["name"] == "light" and again.theme_button.toolTip() == "Switch to the dark theme"
+        again.theme_button.click()
+        assert gui.THEME["name"] == "dark" and "#0A1424" in again.styleSheet()
+        card = again.home_page.repo_cards.itemAt(0).widget()
+        assert "#38BDF8" in card.findChildren(gui.QLabel)[0].styleSheet().upper()  # and back again
+    finally:
+        gui.THEME["name"] = "dark"
+
+
+def test_accepted_and_verified_findings_keep_their_status_after_a_restart(qapp, tmp_path):
+    ini = str(tmp_path / "keep.ini")
+    window = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
+    window.home_page.rows_shown()[0].click()
+    panel = window.scan_page.panel
+    finding_id, repo = panel.finding.id, window.scan_page._scan_repo
+    panel.accept_btn.click()
+    panel.verify_btn.click()
+    again = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
+    latest = again.history[gui.latest_scan_indexes(again.history)[repo]]
+    assert next(f for f in latest.findings if f.id == finding_id).status == "Verified"
+    assert finding_id not in [row.title.text().split()[0] for row in again.home_page.rows_shown()]

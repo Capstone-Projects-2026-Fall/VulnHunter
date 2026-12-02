@@ -347,7 +347,7 @@ def test_main_window_zoom_shortcuts_scale_contents_not_window(qapp):
     qapp.processEvents()
     home_button = window.home_button
     assert f"QPushButton#home {{ font-size: {gui.HOME_BUTTON_PX}px; }}" in window.styleSheet()
-    assert home_button.width() >= 300
+    assert home_button.width() >= 220
     assert home_button.width() > home_button.fontMetrics().horizontalAdvance(home_button.text())
     assert home_button.height() >= 48
     assert (
@@ -432,16 +432,15 @@ def test_demo_scan_shows_no_usage_figures(qapp):
 # Home page text size
 
 def test_home_page_text_is_larger_than_the_base_font():
-    assert "#homeHeading { font-size: 34px" in gui.HOME_QSS
-    assert "#homeCardTitle { font-size: 18px" in gui.HOME_QSS
+    assert "#homeSection { font-size: 20px" in gui.HOME_QSS
+    assert "#repoName      { font-size: 18px" in gui.HOME_QSS
 
 
 def test_home_page_widgets_use_the_sized_object_names(qapp):
     home = gui.HomePage()
     assert home.objectName() == "homePage"
-    assert home.findChild(gui.QLabel, "homeHeading") is not None
-    assert home.findChild(gui.QLabel, "homeSub") is not None
-    assert home.findChild(gui.QPushButton, "homeNewScan") is not None
+    assert [label.text() for label in home.findChildren(gui.QLabel, "homeSection")] == ["Your repositories", "For you"]
+    assert [home.tabs.tabText(i) for i in range(home.tabs.count())] == list(home.TABS)
 
 
 # Findings open under their row; Accept fix, Dispute and Verify (all mocked)
@@ -646,14 +645,14 @@ def test_a_dispute_is_remembered_across_sessions_and_scans(qapp, tmp_path):
     panel = open_finding(first.scan_page, "VULN-005")
     dispute(panel, reason_index=3, note="Would break the cluster")
     accepted = open_finding(first.scan_page, "VULN-006")
-    accepted.accept_btn.click()  # workflow steps are session state, not remembered
+    accepted.accept_btn.click()  # an accepted fix is remembered too
 
     second = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
     run_demo_scan(second.scan_page)  # the same repo again
     again = select_finding(second.scan_page, "VULN-005")
     assert (again.decision, again.status) == ("Disputed", "Disputed")
     assert again.reason == gui.DISPUTE_REASONS[2] and again.note == "Would break the cluster"
-    assert select_finding(second.scan_page, "VULN-006").status != "Fix accepted"
+    assert select_finding(second.scan_page, "VULN-006").status == "Fix accepted"
     assert gui.load_disputes(QSettings(ini, QSettings.IniFormat)).keys() == {
         f"{gui.repo_name(gui.REPO_URL)}|VULN-005"}
 
@@ -906,17 +905,12 @@ def test_home_page_has_no_api_card_or_dashboard(qapp):
 def test_home_buttons_emit_their_signals(qapp):
     home = gui.HomePage()
     got = []
-    home.new_scan_requested.connect(lambda: got.append("new"))
-    home.import_requested.connect(lambda: got.append("import"))
-    home.findings_requested.connect(lambda: got.append("findings"))
-    home.reports_requested.connect(lambda: got.append("reports"))
-    home.status_requested.connect(got.append)
-    home.new_scan_btn.click()
-    home.import_btn.click()
-    home.all_findings_link.click()
-    home.reports_link.click()
-    home.count_cards["Disputed"].clicked.emit()
-    assert got == ["new", "import", "findings", "reports", "Disputed"]
+    home.scans_requested.connect(lambda: got.append("scans"))
+    home.repo_requested.connect(got.append)
+    home.set_data([gui.ScanRecord("org/api", "Claude Opus", "Live", "Nov 30, 2026", [], [])], [])
+    home.all_scans_link.click()
+    home.repo_cards.itemAt(0).widget().clicked.emit()
+    assert got == ["scans", "org/api"]
 
 
 # Scan History
@@ -1332,11 +1326,11 @@ def test_tracker_counts_use_the_tier_colours(qapp):
 
 
 def test_logo_button_uses_the_header_size(qapp):
-    assert gui.HOME_BUTTON_PX == 32
+    assert gui.HOME_BUTTON_PX == 28
     block = gui.STYLE.split("QPushButton#home {")[1].split("}")[0]
     assert f"font-size: {gui.HOME_BUTTON_PX}px" in block
     window = MainWindow()
-    assert window.home_button.minimumHeight() >= 56
+    assert window.home_button.minimumHeight() >= 48
 
 
 def test_help_button_reopens_getting_started_even_when_it_was_turned_off(qapp, tmp_path):
