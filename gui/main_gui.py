@@ -49,30 +49,30 @@ from gui.api_conn_page import ApiConnectorPage
 
 STYLE = """
 QWidget {
-    color: #E6EEF8; font-size: 18px;
+    color: #E6EEF8; font-size: 14px;
     font-family: "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Inter", "Helvetica Neue", Arial, sans-serif;
 }
 QMainWindow, QWidget#root { background: #0A1424; }
 QDialog, QMessageBox { background: #0F1C31; }
-QToolTip { background: #13233C; color: #E6EEF8; border: 1px solid #223A5A; padding: 6px 8px; }
+QToolTip { background: #13233C; color: #E6EEF8; border: 1px solid #223A5A; padding: 4px 8px; }
 QFrame#header { background: #0A1424; border: 0; border-bottom: 1px solid #16273F; }
-QFrame#card { background: #0F1C31; border: 1px solid #1B2F4B; border-radius: 14px; }
+QFrame#card { background: #0F1C31; border: 1px solid #1B2F4B; border-radius: 8px; }
 QFrame#card QLabel { background: transparent; }
 QFrame#card[hover="true"] { border: 1px solid #2C4A73; }
-QFrame#popupCard { background: #0F1C31; border: 1px solid #2A4468; border-radius: 18px; }
+QFrame#popupCard { background: #0F1C31; border: 1px solid #2A4468; border-radius: 8px; }
 QFrame#popupCard QLabel { background: transparent; }
-QLabel#severityHeading { font-size: 16px; font-weight: 600; color: #8CA3C0; }
-QLabel#severityHeadline { font-size: 16px; font-weight: 600; }
-QLabel#severityDetail { font-size: 16px; }
-QLabel#statsTitle { font-size: 28px; font-weight: 600; }
-QLabel#cardValue { font-size: 26px; font-weight: 600; }
+QLabel#severityHeading { font-size: 12px; font-weight: 600; color: #8CA3C0; }
+QLabel#severityHeadline { font-size: 14px; font-weight: 600; }
+QLabel#severityDetail { font-size: 14px; }
+QLabel#statsTitle { font-size: 24px; font-weight: 600; }
+QLabel#cardValue { font-size: 24px; font-weight: 600; }
 QPushButton#home {
-    background: transparent; border: 0; color: #E6EEF8; font-size: 28px;
-    font-weight: 700; padding: 0 12px;
+    background: transparent; border: 0; color: #E6EEF8; font-size: 20px;
+    font-weight: 700; padding: 0 8px;
 }
 QPushButton#backNavigation, QPushButton#forwardNavigation {
     background: transparent; border: 0; color: #E6EEF8;
-    font-size: 34px; padding: 0; min-width: 32px; max-width: 32px;
+    font-size: 20px; padding: 0; min-width: 32px; max-width: 32px;
 }
 QPushButton#backNavigation:hover, QPushButton#forwardNavigation:hover {
     color: #38BDF8;
@@ -80,10 +80,10 @@ QPushButton#backNavigation:hover, QPushButton#forwardNavigation:hover {
 QPushButton#backNavigation:disabled, QPushButton#forwardNavigation:disabled {
     color: #52647B; background: transparent;
 }
-QLabel#title { font-size: 28px; font-weight: 600; }
+QLabel#title { font-size: 24px; font-weight: 600; }
 QLabel#muted { color: #8CA3C0; }
 QLabel#statusPill {
-    font-size: 14px; font-weight: 600; padding: 4px 12px; border-radius: 13px;
+    font-size: 12px; font-weight: 600; padding: 4px 8px; border-radius: 3px;
     border: 1px solid #223A5A; background: #0D2646; color: #9FB3CC;
 }
 QLabel#statusPill[state="off"] { color: #F5C451; border-color: #6B5A1F; background: #2A2410; }
@@ -91,36 +91,36 @@ QLabel#statusPill[state="ok"] { color: #4ADE80; border-color: #1F5A38; backgroun
 QLabel#statusPill[state="error"] { color: #F87171; border-color: #6B2A2A; background: #2A1010; }
 QLabel#statusPill[hover="true"] { border-color: #E6EEF8; }
 QLabel#sampleTag {
-    font-size: 13px; color: #9FB3CC; border: 1px solid #223A5A; border-radius: 11px;
-    padding: 2px 10px; background: transparent;
+    font-size: 12px; color: #9FB3CC; border: 1px solid #223A5A; border-radius: 3px;
+    padding: 2px 8px; background: transparent;
 }
 QPushButton#iconButton {
-    background: transparent; border: 0; color: #9FB3CC; font-size: 26px; padding: 0;
-    min-width: 36px; max-width: 36px;
+    background: transparent; border: 0; color: #9FB3CC; font-size: 18px; padding: 0;
+    min-width: 32px; max-width: 32px;
 }
 QPushButton#iconButton:hover { color: #38BDF8; background: transparent; }
-QPushButton#trash { background: transparent; border: 0; border-radius: 6px; padding: 4px; }
+QPushButton#trash { background: transparent; border: 0; border-radius: 3px; padding: 4px; }
 QPushButton#trash:hover { background: rgba(248, 113, 113, 0.18); }
 QPushButton#chip {
-    background: transparent; border: 1px solid #243B5C; border-radius: 15px; padding: 4px 14px; color: #9FB3CC;
+    background: transparent; border: 1px solid #243B5C; border-radius: 3px; padding: 4px 12px; color: #9FB3CC;
 }
 QPushButton#chip:hover { border-color: #38BDF8; }
 QPushButton#chip:checked { background: rgba(56, 189, 248, 0.16); border-color: #38BDF8; color: #38BDF8; }
-QLabel#popupTitle { font-size: 22px; font-weight: 600; }
-QLabel#phrase { font-size: 22px; font-weight: 500; }
+QLabel#popupTitle { font-size: 20px; font-weight: 600; }
+QLabel#phrase { font-size: 16px; font-weight: 500; }
 QPushButton#link {
     background: transparent; border: 0; padding: 0; color: #38BDF8; text-decoration: underline;
 }
 QPushButton#link:hover { color: #7DD3FC; background: transparent; }
 QCheckBox { background: transparent; spacing: 8px; }
 QTabBar::tab {
-    background: transparent; color: #8CA3C0; padding: 8px 16px; margin-right: 4px; border: 0;
+    background: transparent; color: #8CA3C0; padding: 6px 8px; margin-right: 8px; border: 0;
     border-bottom: 2px solid transparent;
 }
 QTabBar::tab:selected { color: #E6EEF8; border-bottom: 2px solid #38BDF8; }
 QTabBar::tab:hover { color: #E6EEF8; }
 QLineEdit, QComboBox {
-    background: #0F1C31; border: 1px solid #223A5A; border-radius: 10px; padding: 10px 14px;
+    background: #0F1C31; border: 1px solid #223A5A; border-radius: 3px; padding: 5px 8px; min-height: 20px;
 }
 QLineEdit:focus, QComboBox:focus { border: 1px solid #38BDF8; }
 QComboBox QAbstractItemView {
@@ -128,7 +128,7 @@ QComboBox QAbstractItemView {
     selection-color: #E6EEF8; border: 1px solid #223A5A; outline: 0;
 }
 QPushButton {
-    background: #13233C; border: 1px solid #223A5A; border-radius: 10px; padding: 10px 20px;
+    background: #13233C; border: 1px solid #223A5A; border-radius: 3px; padding: 5px 12px; min-height: 20px;
 }
 QPushButton:hover { background: #19304F; }
 QPushButton:disabled { color: #6B7F99; background: #0C1829; border-color: #16273F; }
@@ -136,22 +136,22 @@ QPushButton#primary { background: #38BDF8; color: #05101F; border: 0; font-weigh
 QPushButton#primary:hover { background: #7DD3FC; }
 QPushButton#primary:disabled { background: #1E3A5C; color: #6B7F99; }
 QTableWidget {
-    background: #0F1C31; border: 1px solid #1B2F4B; border-radius: 14px;
+    background: #0F1C31; border: 1px solid #1B2F4B; border-radius: 6px;
     gridline-color: transparent; selection-background-color: #173553;
     selection-color: #E6EEF8; outline: 0;
 }
-QTableWidget::item { padding: 8px 12px; border-bottom: 1px solid #15263F; }
+QTableWidget::item { padding: 8px 8px; border-bottom: 1px solid #15263F; }
 QTableWidget::item:selected { background: #173553; color: #E6EEF8; }
 QHeaderView { background: #0F1C31; border: 0; }
 QHeaderView::section {
     background: transparent; color: #8CA3C0; border: 0; border-bottom: 1px solid #1B2F4B;
-    padding: 12px 14px; font-weight: 600; font-size: 16px;
+    padding: 8px 8px; font-weight: 600; font-size: 12px;
 }
 QHeaderView::up-arrow, QHeaderView::down-arrow { image: none; width: 0; height: 0; }
 QTableCornerButton::section { background: transparent; border: 0; }
 QPlainTextEdit {
-    background: #08111F; border: 1px solid #1B2F4B; border-radius: 12px; color: #D5E1F2;
-    padding: 8px 10px; font-size: 15px;
+    background: #08111F; border: 1px solid #1B2F4B; border-radius: 3px; color: #D5E1F2;
+    padding: 8px 8px; font-size: 13px;
     font-family: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
 }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
@@ -163,7 +163,7 @@ QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 
 
 MIN_WINDOW_SIZE = (1300, 700)
-HOME_BUTTON_PX = 28  # the VulnHunter logo button in the header; keeps its size when zooming
+HOME_BUTTON_PX = 20  # the VulnHunter logo button in the header; keeps its size when zooming
 
 # Severity colours: (row background, text). Shared by the findings list, the tracker and the result card.
 SEVERITY_COLORS = {
@@ -196,8 +196,8 @@ def zoom_stylesheet(scale):
     return (
         f"{stylesheet}\n"
         f"QPushButton#home {{ font-size: {HOME_BUTTON_PX}px; }}\n"
-        f"QTableWidget {{ font-size: {round(18 * scale)}px; }}\n"
-        f"QHeaderView::section {{ font-size: {round(18 * scale)}px; }}"
+        f"QTableWidget {{ font-size: {round(14 * scale)}px; }}\n"
+        f"QHeaderView::section {{ font-size: {round(12 * scale)}px; }}"
     )
 
 
@@ -433,11 +433,11 @@ HOME_QSS = """
 }
 #homePage QLabel { background: transparent; }
 
-#homeHeading { font-size: 44px; font-weight: 700; color: #f1f6fd; }
-#homeSub     { font-size: 18px; color: #9fb4d0; }
+#homeHeading { font-size: 28px; font-weight: 700; color: #f1f6fd; }
+#homeSub     { font-size: 14px; color: #9fb4d0; }
 #homeNewScan {
-    background: #38bdf8; color: #05101f; border: 0; border-radius: 10px;
-    font-size: 20px; font-weight: 700; padding: 14px 48px;
+    background: #38bdf8; color: #05101f; border: 0; border-radius: 3px;
+    font-size: 14px; font-weight: 700; padding: 8px 24px;
 }
 #homeNewScan:hover   { background: #7dd3fc; }
 #homeNewScan:pressed { background: #0ea5e9; }
@@ -445,18 +445,18 @@ HOME_QSS = """
 /* module cards */
 #moduleCard {
     background: #0f1c31; border: 1px solid #1b2f4b;
-    border-radius: 18px; text-align: left;
+    border-radius: 8px; text-align: left;
 }
 #moduleCard:hover   { background: #13253f; border: 1px solid #2c4a73; }
 #moduleCard:pressed { background: #0c182a; }
 #homePage QLabel#cardIcon {
     font-family: "Segoe UI Symbol", "Segoe UI";
-    font-size: 24px; color: #38bdf8;
-    background: rgba(56,189,248,0.12); border-radius: 12px;
+    font-size: 16px; color: #38bdf8;
+    background: rgba(56,189,248,0.12); border-radius: 6px;
 }
-#cardTitle { font-size: 24px; font-weight: 700; color: #f1f6fd; }
-#cardDesc  { font-size: 16px; color: #9fb4d0; }
-#cardGo    { font-size: 16px; font-weight: 700; color: #38bdf8; }
+#cardTitle { font-size: 16px; font-weight: 700; color: #f1f6fd; }
+#cardDesc  { font-size: 14px; color: #9fb4d0; }
+#cardGo    { font-size: 14px; font-weight: 700; color: #38bdf8; }
 
 """
 
@@ -468,12 +468,12 @@ class ModuleCard(QPushButton):
         super().__init__()
         self.setObjectName("moduleCard")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumHeight(200)
+        self.setMinimumHeight(160)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         ic = QLabel(icon)
         ic.setObjectName("cardIcon")
-        ic.setFixedSize(52, 52)
+        ic.setFixedSize(32, 32)
         ic.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         t = QLabel(title)
@@ -488,7 +488,7 @@ class ModuleCard(QPushButton):
             w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(26, 24, 26, 22)
+        lay.setContentsMargins(16, 16, 16, 16)
         lay.setSpacing(0)
         lay.addWidget(ic, 0, Qt.AlignmentFlag.AlignLeft)
         lay.addStretch()
@@ -520,12 +520,12 @@ class GettingStartedBanner(QFrame):
         header.addWidget(self.close_btn)
 
         steps = QHBoxLayout()
-        steps.setSpacing(28)
+        steps.setSpacing(24)
         for number, text in enumerate(self.STEPS, 1):
             badge = QLabel(str(number))
-            badge.setFixedSize(26, 26)
+            badge.setFixedSize(24, 24)
             badge.setAlignment(Qt.AlignCenter)
-            badge.setStyleSheet("background: #38BDF8; color: #05101F; border-radius: 13px; font-weight: 600;")
+            badge.setStyleSheet("background: #38BDF8; color: #05101F; border-radius: 12px; font-weight: 600;")
             label = QLabel(text)
             label.setWordWrap(True)
             step = QHBoxLayout()
@@ -574,7 +574,7 @@ class HomePage(QWidget):
         self.new_scan_btn.clicked.connect(self.new_scan_requested.emit)
 
         cards = QHBoxLayout()
-        cards.setSpacing(20)
+        cards.setSpacing(16)
         cards.addStretch(1)
         for icon, title, desc, signal in [
             ("☰", "Findings", "All findings and past scans, by status.", self.findings_requested),
@@ -586,7 +586,7 @@ class HomePage(QWidget):
         cards.addStretch(1)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(48, 28, 48, 36)
+        layout.setContentsMargins(32, 24, 32, 32)
         layout.setSpacing(0)
         layout.addWidget(self.getting_started)
         layout.addStretch(1)
@@ -834,15 +834,18 @@ class BarChart(QWidget):
             return
         metrics = QFontMetrics(p.font())
         peak = max((sum(v for v, _c in segments) for _l, segments, _t, _x in self.rows), default=0) or 1
-        plot = max(self.width() - self.LABEL - self.RIGHT, 1)
+        # The label column grows to fit the longest label (up to 55% of the chart), so names are not cut short.
+        longest = max(metrics.horizontalAdvance(row[0]) for row in self.rows) + 16
+        column = max(self.LABEL, min(longest, int(self.width() * 0.55)))
+        plot = max(self.width() - column - self.RIGHT, 1)
         for index, (label, segments, _tip, text) in enumerate(self.rows):
             top = index * self.ROW
             p.setPen(QColor(self.TEXT))
-            p.drawText(QRectF(0, top, self.LABEL - 12, self.ROW), Qt.AlignLeft | Qt.AlignVCenter,
-                       metrics.elidedText(label, Qt.ElideRight, self.LABEL - 12))
+            p.drawText(QRectF(0, top, column - 12, self.ROW), Qt.AlignLeft | Qt.AlignVCenter,
+                       metrics.elidedText(label, Qt.ElideRight, column - 12))
             total = sum(v for v, _c in segments)
             width = max(plot * total / peak, 6) if total else 0
-            bar = QRectF(self.LABEL, top + 7, width, self.ROW - 14)
+            bar = QRectF(column, top + 7, width, self.ROW - 14)
             if total:
                 clip = QPainterPath()
                 clip.addRoundedRect(bar, 4, 4)
@@ -856,7 +859,7 @@ class BarChart(QWidget):
                         x += w
                 p.restore()
             p.setPen(QColor(self.TEXT))
-            p.drawText(QRectF(self.LABEL + width + 8, top, self.RIGHT + 40, self.ROW), Qt.AlignLeft | Qt.AlignVCenter, text)
+            p.drawText(QRectF(column + width + 8, top, self.RIGHT + 40, self.ROW), Qt.AlignLeft | Qt.AlignVCenter, text)
 
     def event(self, event):
         if event.type() == QEvent.ToolTip:
@@ -916,7 +919,7 @@ class ReportsPage(QWidget):
         self.tabs.currentChanged.connect(self._tab_changed)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 24)
+        layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(10)
         layout.addWidget(title)
         layout.addLayout(tab_row)
@@ -1513,7 +1516,7 @@ class HistoryPage(QWidget):
         self.model_filter.currentIndexChanged.connect(self._render)
         self.search.textChanged.connect(self._render)
         toolbar = QHBoxLayout()
-        toolbar.setSpacing(10)
+        toolbar.setSpacing(8)
         toolbar.addWidget(self.search, 1)
         toolbar.addWidget(self.repo_filter)
         toolbar.addWidget(self.model_filter)
@@ -1722,7 +1725,7 @@ class BoardView(QWidget):
             column.setMinimumWidth(self.COLUMN_WIDTH)
             column.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # equal widths
             heading = QLabel()
-            heading.setStyleSheet(f"color: {STATUS_COLORS[group]}; font-weight: 700; font-size: 15px;")
+            heading.setStyleSheet(f"color: {STATUS_COLORS[group]}; font-weight: 700; font-size: 12px;")
             cards = QVBoxLayout()
             cards.setSpacing(8)
             box = QVBoxLayout(column)
@@ -1744,18 +1747,18 @@ class BoardView(QWidget):
         card = ClickableCard()
         colours = SEVERITY_COLORS.get(finding.severity, ("#1C2A44", "#B7C6DD"))
         badge = QLabel(finding.severity)
-        badge.setStyleSheet(f"background: {colours[0]}; color: {colours[1]}; border-radius: 8px; padding: 2px 8px;"
-                            "font-weight: 600; font-size: 13px;")
+        badge.setStyleSheet(f"background: {colours[0]}; color: {colours[1]}; border-radius: 3px; padding: 2px 6px;"
+                            "font-weight: 600; font-size: 12px;")
         ident = QLabel(finding.id)
-        ident.setStyleSheet("color: #8CA3C0; font-weight: 600; font-size: 13px;")
+        ident.setStyleSheet("color: #8CA3C0; font-weight: 600; font-size: 12px;")
         title = QLabel(breakable(finding.title))
         title.setWordWrap(True)
         self._wrapped.append(title)
-        title.setStyleSheet("font-size: 15px; font-weight: 600;")
+        title.setStyleSheet("font-size: 14px; font-weight: 600;")
         where = QLabel(breakable(f"{repo}  |  {finding.location}"))
         where.setWordWrap(True)
         self._wrapped.append(where)
-        where.setStyleSheet("color: #8CA3C0; font-size: 13px;")
+        where.setStyleSheet("color: #8CA3C0; font-size: 12px;")
         top = QHBoxLayout()
         top.addWidget(ident)
         top.addStretch()
@@ -1855,7 +1858,7 @@ class FindingsPage(QWidget):
         self.tabs.currentChanged.connect(self.pages.setCurrentIndex)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 24)
+        layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(10)
         layout.addWidget(title)
         layout.addLayout(tab_row)
@@ -1877,7 +1880,7 @@ class FindingsPage(QWidget):
             box.currentIndexChanged.connect(self._render)
         self.search.textChanged.connect(self._render)
         toolbar = QHBoxLayout()
-        toolbar.setSpacing(10)
+        toolbar.setSpacing(8)
         toolbar.addWidget(self.search, 1)
         toolbar.addWidget(self.repo_filter)
         toolbar.addWidget(self.severity_filter)
@@ -1913,11 +1916,11 @@ class FindingsPage(QWidget):
 
         self.table = make_table(list(self.COLUMNS), sortable=range(len(self.COLUMNS)))
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.table.setColumnWidth(0, 125)
-        self.table.setColumnWidth(1, 125)
-        self.table.setColumnWidth(3, 220)
-        self.table.setColumnWidth(4, 250)
-        self.table.setColumnWidth(5, 130)
+        self.table.setColumnWidth(0, 104)
+        self.table.setColumnWidth(1, 104)
+        self.table.setColumnWidth(3, 200)
+        self.table.setColumnWidth(4, 240)
+        self.table.setColumnWidth(5, 112)
         self.table.setItemDelegate(SeverityRowDelegate(self.table))
         header = self.table.horizontalHeader()
         header.setSectionsClickable(True)
@@ -2537,7 +2540,7 @@ class ResultBanner(QFrame):
         self.label.setText("  |  ".join(parts))
         self.setStyleSheet(
             f"QFrame#resultBanner {{ background: {background}; border: 1px solid {border}; border-radius: 12px; }}"
-            f"QLabel {{ color: {colour}; background: transparent; font-size: 18px; font-weight: 600; }}"
+            f"QLabel {{ color: {colour}; background: transparent; font-size: 14px; font-weight: 600; }}"
             f"QPushButton {{ color: {colour}; }}")
         self.show()
 
@@ -2622,7 +2625,7 @@ class FindingPanel(QFrame):
         self.dispute_btn.clicked.connect(self._open_form)
         self.verify_btn.clicked.connect(self._verify)
         for btn in (self.accept_btn, self.dispute_btn, self.verify_btn):
-            btn.setStyleSheet("padding: 8px 14px;")  # a widget's own stylesheet beats inherited ones
+            btn.setStyleSheet("padding: 5px 12px;")  # a widget's own stylesheet beats inherited ones
         actions = QHBoxLayout()
         actions.setSpacing(8)
         for btn in (self.accept_btn, self.dispute_btn, self.verify_btn):
@@ -2642,7 +2645,7 @@ class FindingPanel(QFrame):
         self.decision_save.setObjectName("primary")
         self.decision_cancel = QPushButton("Cancel")
         for btn in (self.decision_save, self.decision_cancel):
-            btn.setStyleSheet("padding: 8px 14px;")
+            btn.setStyleSheet("padding: 5px 12px;")
         self.decision_save.clicked.connect(self._save_dispute)
         self.decision_cancel.clicked.connect(self._close_form)
         self.decision_reason.currentIndexChanged.connect(self._validate_form)
@@ -2951,7 +2954,7 @@ class ErrorBanner(QFrame):
         self.setObjectName("errorBanner")
         self.setStyleSheet(
             "QFrame#errorBanner { background: #2A1010; border: 1px solid #6B2A2A; border-radius: 12px; }"
-            "QLabel { color: #F87171; background: transparent; font-size: 16px; font-weight: 600; }"
+            "QLabel { color: #F87171; background: transparent; font-size: 14px; font-weight: 600; }"
             "QPushButton { color: #F87171; }")
         self.label = QLabel()
         self.label.setWordWrap(True)
@@ -3040,13 +3043,14 @@ class ScanPage(QWidget):
         browse_menu.addAction("Choose a folder...", self.browse_folder)
         browse_menu.addAction("Choose a zip file...", self.browse_zip)
         self.browse_btn.setMenu(browse_menu)
+        self.browse_btn.setStyleSheet("padding: 5px 28px 5px 12px;")  # room for the menu arrow
         self.scan_btn = QPushButton("Scan")
         self.scan_btn.setToolTip("Hunt: look for exploitable vulnerabilities.")
         self.scan_btn.setObjectName("primary")
         self.scan_btn.clicked.connect(self.start_scan)
 
         top = QHBoxLayout()
-        top.setSpacing(10)
+        top.setSpacing(8)
         top.addWidget(self.repo, 1)
         top.addWidget(self.browse_btn)
         top.addWidget(self.model_box)
@@ -3056,10 +3060,10 @@ class ScanPage(QWidget):
         # Findings table: click a row to open its details underneath, click again to close.
         self.table = make_table(["ID", "Severity", "Finding", "Location", "Status"], sortable=range(5))
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.table.setColumnWidth(0, 115)
-        self.table.setColumnWidth(1, 125)
-        self.table.setColumnWidth(3, 290)
-        self.table.setColumnWidth(4, 125)
+        self.table.setColumnWidth(0, 104)
+        self.table.setColumnWidth(1, 104)
+        self.table.setColumnWidth(3, 280)
+        self.table.setColumnWidth(4, 112)
         self.table.setItemDelegate(SeverityRowDelegate(self.table))
         self.table.cellClicked.connect(self._on_row_clicked)
         header = self.table.horizontalHeader()
@@ -3121,7 +3125,7 @@ class ScanPage(QWidget):
         self.log_toggle.clicked.connect(self._toggle_log)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 24)
+        layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(12)
         layout.addWidget(self.breadcrumb)
         layout.addWidget(self.banner)
@@ -3712,10 +3716,10 @@ class MainWindow(QMainWindow):
         # Shared header: sample tag on the left, the home button centred, API status and help on the right.
         header = QFrame()
         header.setObjectName("header")
-        header.setFixedHeight(72)
+        header.setFixedHeight(56)
         home = QPushButton("VulnHunter")
         home.setObjectName("home")
-        home.setMinimumSize(300, 52)
+        home.setMinimumSize(200, 40)
         home.setCursor(Qt.PointingHandCursor)
         home.clicked.connect(self.show_home)
         self.home_button = home
@@ -3734,13 +3738,13 @@ class MainWindow(QMainWindow):
         status_cluster = QWidget()
         status_layout = QHBoxLayout(status_cluster)
         status_layout.setContentsMargins(0, 0, 0, 0)
-        status_layout.setSpacing(12)
+        status_layout.setSpacing(8)
         status_layout.addWidget(self.status_pill)
         status_layout.addWidget(self.help_button)
 
         # Equal stretch on both sides keeps the home button centred.
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(24, 0, 24, 0)
+        header_layout.setContentsMargins(16, 0, 16, 0)
         header_layout.addWidget(self.sample_tag, 1, Qt.AlignLeft | Qt.AlignVCenter)
         header_layout.addWidget(home, 0)
         header_layout.addWidget(status_cluster, 1, Qt.AlignRight | Qt.AlignVCenter)

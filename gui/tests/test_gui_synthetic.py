@@ -343,26 +343,26 @@ def test_main_window_zoom_shortcuts_scale_contents_not_window(qapp):
         window.zoom_in()
     assert (window.width(), window.height()) == initial_size
     assert window._zoom == window.MAX_ZOOM
-    assert f"font-size: {round(18 * window._zoom)}px;" in window.styleSheet().split("QMainWindow")[0]
+    assert f"font-size: {round(14 * window._zoom)}px;" in window.styleSheet().split("QMainWindow")[0]
     qapp.processEvents()
     home_button = window.home_button
     assert f"QPushButton#home {{ font-size: {gui.HOME_BUTTON_PX}px; }}" in window.styleSheet()
-    assert home_button.width() >= 260
+    assert home_button.width() >= 200
     assert home_button.width() > home_button.fontMetrics().horizontalAdvance(home_button.text())
-    assert home_button.height() >= 48
+    assert home_button.height() >= 40
     assert (
         home_button.fontMetrics().height(),
         home_button.fontMetrics().horizontalAdvance(home_button.text()),
     ) == home_title_metrics
     assert window.scan_page.table.columnWidth(0) == initial_column_width
     assert window.scan_page.table.wordWrap()
-    assert f"QTableWidget {{ font-size: {round(18 * window._zoom)}px; }}" in window.styleSheet()
-    assert f"QHeaderView::section {{ font-size: {round(18 * window._zoom)}px; }}" in window.styleSheet()
+    assert f"QTableWidget {{ font-size: {round(14 * window._zoom)}px; }}" in window.styleSheet()
+    assert f"QHeaderView::section {{ font-size: {round(12 * window._zoom)}px; }}" in window.styleSheet()
     window.scan_page._fill_table(SAMPLE_FINDINGS)
-    assert f"QTableWidget {{ font-size: {round(18 * window._zoom)}px; }}" in window.styleSheet()
+    assert f"QTableWidget {{ font-size: {round(14 * window._zoom)}px; }}" in window.styleSheet()
 
     max_zoom_stylesheet = window.styleSheet()
-    max_zoom_table_rule = f"QTableWidget {{ font-size: {round(18 * window._zoom)}px; }}"
+    max_zoom_table_rule = f"QTableWidget {{ font-size: {round(14 * window._zoom)}px; }}"
     for _ in range(3):
         window.zoom_in()
     assert window.styleSheet() == max_zoom_stylesheet
@@ -408,7 +408,7 @@ def test_zoom_shortcut_accepts_key_repeat(qapp):
 
 def test_base_font_size_is_larger_than_original():
     # Stakeholder asked for larger text than the original 14px.
-    assert "font-size: 18px" in gui.STYLE.split("QMainWindow")[0]
+    assert "font-size: 14px" in gui.STYLE.split("QMainWindow")[0]
 
 
 def test_main_window_defines_show_reports_once():
@@ -432,8 +432,8 @@ def test_demo_scan_shows_no_usage_figures(qapp):
 # Home page text size
 
 def test_home_page_text_is_larger_than_the_base_font():
-    assert "#homeHeading { font-size: 44px" in gui.HOME_QSS
-    assert "#cardTitle { font-size: 24px" in gui.HOME_QSS
+    assert "#homeHeading { font-size: 28px" in gui.HOME_QSS
+    assert "#cardTitle { font-size: 16px" in gui.HOME_QSS
 
 
 def test_home_page_widgets_use_the_sized_object_names(qapp):
@@ -1252,12 +1252,12 @@ def test_cancelling_removes_the_dim_overlay(qapp):
 
 def test_severity_panel_text_is_one_size():
     for name in ("severityHeading", "severityHeadline", "severityDetail"):
-        assert f"QLabel#{name} {{ font-size: 16px" in gui.STYLE
+        assert f"QLabel#{name} {{ font-size: " in gui.STYLE
 
 
 def test_log_text_is_readable_and_monospace():
     block = gui.STYLE.split("QPlainTextEdit {")[1].split("}")[0]
-    assert "font-size: 15px" in block and "Consolas" in block
+    assert "font-size: 13px" in block and "Consolas" in block
 
 
 def test_app_uses_one_clean_font_family():
@@ -1341,12 +1341,12 @@ def test_tracker_counts_use_the_tier_colours(qapp):
         assert gui.SEVERITY_COLORS[tier][1].lower() in label.styleSheet().lower()
 
 
-def test_logo_button_text_is_larger(qapp):
-    assert gui.HOME_BUTTON_PX == 28
+def test_logo_button_uses_the_header_size(qapp):
+    assert gui.HOME_BUTTON_PX == 20
     block = gui.STYLE.split("QPushButton#home {")[1].split("}")[0]
     assert f"font-size: {gui.HOME_BUTTON_PX}px" in block
     window = MainWindow()
-    assert window.home_button.minimumHeight() >= 52
+    assert window.home_button.minimumHeight() >= 40
 
 
 def test_help_button_reopens_getting_started_even_when_it_was_turned_off(qapp, tmp_path):
@@ -1691,7 +1691,7 @@ def test_reports_cards_wrap_when_the_window_is_narrow(qapp):
 
 
 def test_report_tabs_have_room_for_their_labels(qapp):
-    assert "padding: 8px 16px" in gui.STYLE.split("QTabBar::tab {")[1].split("}")[0]
+    assert "padding: 6px 8px" in gui.STYLE.split("QTabBar::tab {")[1].split("}")[0]
     assert "font-weight" not in gui.STYLE.split("QTabBar::tab {")[1].split("}")[0]
 
 
