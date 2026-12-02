@@ -642,6 +642,11 @@ def test_accept_fix_then_verify(qapp, tmp_path):
     panel.preflight_verify = lambda: None
     panel.fix_command_factory = lambda results_dir, model_id, provider="claude": [sys.executable, str(script), str(tmp_path)]
     panel.verify_command_factory = lambda issue_url, model_id, scratch_dir: [sys.executable, str(script), str(tmp_path)]
+    # Evidence the fix changed something: a changed file in the checkout,
+    # as a real fix would leave. Exit 0 alone is not accepted any more.
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "fixed.py").write_text("# fixed\n")
     panel.accept_btn.click()
     assert wait_until(lambda: finding.status == "Fix accepted"), panel.action_note.text()
     assert table_column(page, 4)[page._rows.index(finding)] == "Fix accepted"

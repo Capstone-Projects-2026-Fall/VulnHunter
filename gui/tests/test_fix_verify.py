@@ -35,8 +35,7 @@ names = ["DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY",
     json.dumps({n: os.environ.get(n) for n in names}))
 (work / "argv.json").write_text(json.dumps(sys.argv))
 if mode == "pause":
-    print("Phase complete: Parse. Awaiting approval at phase boundary.",
-          flush=True)
+    print("Phase 1 complete. Proceed to Phase 2?", flush=True)
     time.sleep(2)
     print("continuing after approval", flush=True)
 elif mode == "fail":
@@ -92,7 +91,7 @@ def make_panel(finding, ctx, fake, mode, tmp_path):
     panel.preflight_fix = lambda: None
     panel.preflight_verify = lambda: None
     panel.fix_command_factory = (
-        lambda results_dir, model_id, provider="claude": [
+        lambda results_dir, model_id, provider="claude", finding_id=None: [
             sys.executable, str(fake), mode, str(tmp_path)
         ]
     )
@@ -114,6 +113,9 @@ def test_build_fix_command(tmp_path):
     assert cmd == [
         "claude",
         "-p",
+        "--dangerously-skip-permissions",
+        "--add-dir",
+        str(fix_verify.FIX_SKILL_DIR),
         "--model",
         "claude-opus-5-5",
         "/vulnhunter-fix",
@@ -121,6 +123,27 @@ def test_build_fix_command(tmp_path):
     ]
     assert "--mode=fix" not in cmd
     assert "SECRET" not in " ".join(cmd)
+
+
+def test_build_fix_command_with_finding_id(tmp_path):
+    cmd = fix_verify.build_fix_command(
+        str(tmp_path / "results"), "claude-opus-5-5",
+        claude="claude", finding_id="VULN-001",
+    )
+    assert "--dangerously-skip-permissions" in cmd
+    assert "--add-dir" in cmd
+    assert str(fix_verify.FIX_SKILL_DIR) in cmd
+    assert cmd[-1].startswith("Fix only VULN-001 from ")
+    assert "without asking questions" in cmd[-1]
+    assert "AskUserQuestion" in cmd[-1]
+    assert "SECRET" not in " ".join(cmd)
+
+
+def test_build_fix_command_without_finding_id_has_no_prompt(tmp_path):
+    cmd = fix_verify.build_fix_command(
+        str(tmp_path / "results"), "claude-opus-5-5", claude="claude"
+    )
+    assert cmd[-1] == str(tmp_path / "results")
 
 
 def test_build_fix_command_rejects_deepseek(tmp_path):
@@ -173,6 +196,9 @@ def test_build_fix_command_uses_cmd_on_windows(monkeypatch, tmp_path):
     assert cmd[:3] == ["cmd", "/c", CMD_PATH]
     assert cmd[3:] == [
         "-p",
+        "--dangerously-skip-permissions",
+        "--add-dir",
+        str(fix_verify.FIX_SKILL_DIR),
         "--model",
         "claude-opus-5-5",
         "/vulnhunter-fix",
@@ -222,8 +248,35 @@ def test_is_issue_url_and_phase_markers():
     assert not fix_verify.is_issue_url(
         "https://github.com/sample-org/sample-backend")
     assert fix_verify.is_phase_boundary(
+        "Phase 1 complete. Proceed to Phase 2?")
+    # The skill's prose promise is not a pause: on Dec 1, 2026 it fired
+    # the Approve dialog before any phase had run.
+    assert not fix_verify.is_phase_boundary(
+        "Once I have access, I'll pause for your approval at each "
+        "phase boundary.")
+    assert not fix_verify.is_phase_boundary(
         "Phase complete: Parse. Awaiting approval at phase boundary.")
     assert not fix_verify.is_phase_boundary("phase 1: recon")
+
+
+def test_fix_evidence_no_changes(tmp_path):
+    assert not fix_verify.fix_evidence(tmp_path)
+    assert not fix_verify.fix_evidence(None)
+
+
+def test_fix_evidence_work_json(tmp_path):
+    work = tmp_path / ".vulnhunter-fix"
+    work.mkdir()
+    (work / "work.json").write_text("{}")
+    assert fix_verify.fix_evidence(tmp_path)
+
+
+def test_fix_evidence_git_status(tmp_path):
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    assert not fix_verify.fix_evidence(tmp_path)
+    (tmp_path / "fixed.py").write_text("# fixed\n")
+    assert fix_verify.fix_evidence(tmp_path)
 
 
 def test_checkout_dir(tmp_path):
@@ -301,7 +354,7 @@ def test_fix_thread_failure_reports_exit_code(app, fake_runner, tmp_path):
 def test_fix_thread_phase_pause_is_signalled(app, fake_runner, tmp_path):
     got = _run_thread(fix_verify.FixThread, fake_runner, "pause", tmp_path)
     assert got["phases"], "no phase_paused signal was emitted"
-    assert "Awaiting approval" in got["phases"][0]
+    assert "Phase 1 complete" in got["phases"][0]
     assert got["done"][0]
 
 
@@ -448,6 +501,11 @@ def test_fix_starts_right_command_and_marks_fix_accepted(
     finding = copy.deepcopy(SAMPLE_FINDINGS[0])
     finding.status = "Open"
     finding.issue = 0  # live-scan finding: no GitHub issue URL
+    # Evidence the skill actually changed something: a changed file in
+    # the checkout, as a real fix would leave.
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "fixed.py").write_text("# fixed\n")
     panel = make_panel(finding, context(tmp_path), fake_runner, "ok", tmp_path)
     panel.accept_btn.click()
     assert wait_until(lambda: finding.status == "Fix accepted"), (
@@ -462,6 +520,52 @@ def test_fix_starts_right_command_and_marks_fix_accepted(
     # No issue URL for a live-scan finding, so Verify stays disabled.
     assert not panel.verify_btn.isEnabled()
     assert "issue" in panel.verify_btn.toolTip().lower()
+
+
+def test_fix_passes_finding_id_to_command(app, fake_runner, tmp_path):
+    finding = copy.deepcopy(SAMPLE_FINDINGS[0])
+    finding.status = "Open"
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "fixed.py").write_text("# fixed\n")
+    panel = make_panel(finding, context(tmp_path), fake_runner, "ok", tmp_path)
+    seen = {}
+    panel.fix_command_factory = (
+        lambda results_dir, model_id, provider="claude", finding_id=None: (
+            seen.__setitem__("finding_id", finding_id),
+            [sys.executable, str(fake_runner), "ok", str(tmp_path)],
+        )[1]
+    )
+    panel.accept_btn.click()
+    assert wait_until(lambda: finding.status == "Fix accepted")
+    assert seen["finding_id"] == finding.id
+
+
+def test_fix_exit_zero_no_changes_is_not_accepted(app, fake_runner, tmp_path):
+    finding = copy.deepcopy(SAMPLE_FINDINGS[0])
+    finding.status = "Open"
+    panel = make_panel(finding, context(tmp_path), fake_runner, "ok", tmp_path)
+    panel.accept_btn.click()
+    assert wait_until(lambda: panel._fix_thread is None)
+    assert finding.status == "Open"
+    assert "no changes were made" in panel.action_note.text()
+    assert panel.accept_btn.isEnabled()
+
+
+def test_fix_exit_zero_with_changed_file_is_accepted(
+    app, fake_runner, tmp_path
+):
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    finding = copy.deepcopy(SAMPLE_FINDINGS[0])
+    finding.status = "Open"
+    panel = make_panel(finding, context(tmp_path), fake_runner, "ok", tmp_path)
+    # A changed file in the checkout, as a real fix would leave.
+    (tmp_path / "fixed.py").write_text("# fixed\n")
+    panel.accept_btn.click()
+    assert wait_until(lambda: finding.status == "Fix accepted"), (
+        "fix did not finish: " + panel.action_note.text()
+    )
 
 
 def test_fix_failure_shows_log_and_recovers_buttons(app, fake_runner, tmp_path):
@@ -554,11 +658,14 @@ def test_verify_before_fix_does_not_start(app, fake_runner, tmp_path):
 def test_fix_phase_pause_asks_operator(app, fake_runner, tmp_path):
     finding = copy.deepcopy(SAMPLE_FINDINGS[0])
     finding.status = "Open"
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "fixed.py").write_text("# fixed\n")
     panel = make_panel(finding, context(tmp_path), fake_runner, "pause", tmp_path)
     asked = []
     panel.phase_dialog = lambda line: asked.append(line) or True
     panel.accept_btn.click()
     assert wait_until(lambda: len(asked) == 1), "phase dialog was not shown"
-    assert "Awaiting approval" in asked[0]
+    assert "Phase 1 complete" in asked[0]
     assert wait_until(lambda: finding.status == "Fix accepted")
-    assert "Awaiting approval" in panel.run_log.toPlainText()
+    assert "Phase 1 complete" in panel.run_log.toPlainText()

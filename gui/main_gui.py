@@ -1655,6 +1655,9 @@ class FindingPanel(QFrame):
         "Fix accepted: the /vulnhunter-fix run finished (exit 0). "
         "Check the run log and the branch or pull request it opened."
     )
+    FIX_NO_CHANGES_NOTE = (
+        "Fix finished (exit 0) but no changes were made -- check the run log."
+    )
     VERIFIED_NOTE = (
         "Verified: python -m agent --mode=verify passed for this finding's "
         "GitHub issue (exit 0)."
@@ -1676,6 +1679,7 @@ class FindingPanel(QFrame):
         self.context = dict(context or {})
         self._fix_thread = None
         self._verify_thread = None
+        self._fix_cwd = None
         self._fix_log_lines = []
         self._verify_log_lines = []
         # Injectables for tests (live_scan-style): factories, preflights
@@ -1986,9 +1990,13 @@ class FindingPanel(QFrame):
     def _on_fix_done(self, ok, message, findings, lines):
         self._fix_thread = None
         self.accept_btn.setText("Accept fix")
-        if ok:
+        if ok and fix_verify.fix_evidence(self._fix_cwd):
             self.finding.status = "Fix accepted"
             self._note(f"{self.FIX_ACCEPTED_NOTE} ({message})")
+        elif ok:
+            # Exit 0 alone is not a fix: a live run on Dec 1, 2026 asked
+            # for access, ended its turn, and exited 0 with no change.
+            self._note(f"{self.FIX_NO_CHANGES_NOTE} ({message})")
         else:
             self._note(f"Fix failed: {message} See the run log below.")
         self._done()
@@ -2019,12 +2027,20 @@ class FindingPanel(QFrame):
                 provider, ctx["api_key"], model_id, ctx.get("base_url", "")
             )
             factory = self.fix_command_factory or fix_verify.build_fix_command
-            command = factory(results, model_id, provider=provider)
+            try:
+                command = factory(
+                    results, model_id, provider=provider,
+                    finding_id=self.finding.id,
+                )
+            except TypeError:
+                # Older factories take no finding_id; the real builder does.
+                command = factory(results, model_id, provider=provider)
         except ValueError as exc:
             self._note(str(exc))
             return
         clone_dir = ctx.get("clone_dir") or str(Path(results).parent)
         cwd = fix_verify.checkout_dir(clone_dir)
+        self._fix_cwd = str(cwd)
         self._fix_log_lines = []
         self.run_log.clear()
         self._show_log()

@@ -5,10 +5,16 @@ on the cloned repo under ``~/.vulnhunter_gui/scans/<timestamp>``, with the
 scan results folder as its input.  It streams the skill's log, and a
 phase-boundary pause in that log is surfaced to the GUI as a dialog: the
 operator can approve (``Approve`` is written to the fix process stdin) or
-stop the run.  The resume-by-stdin path is implemented but has not been
-verified against a live Claude Code run -- in print mode the CLI may not
-read an approval from stdin -- so a fix that is still paused after an
-approval must be stopped, and the finding is never marked fixed on a pause.
+stop the run.  The resume-by-stdin path is implemented but does not work
+in print mode: a live run on Dec 1, 2026 proved the process had already
+finished its turn asking a question, so the approval went nowhere.
+The run therefore tells the skill which finding to fix and not to ask
+questions, runs with ``--dangerously-skip-permissions`` and ``--add-dir``
+for the skill folder (in print mode there is nobody to answer permission
+prompts), and is only marked fixed when there is evidence of a change:
+a changed file, a new ``vulnfix-*`` branch, or ``.vulnhunter-fix/work.json``.
+An exit code of 0 on its own is not success, a model that politely asks
+a question and exits also returns 0.
 
 Verify runs ``python -m agent --mode=verify <issue-url>`` (the agent CLI
 has no ``--mode=fix``).  It only runs for a finding that has a real GitHub
@@ -48,16 +54,13 @@ FIX_SKILL = "/vulnhunter-fix"
 
 ISSUE_URL_RE = re.compile(r"^https://github\.com/[^/\s]+/[^/\s]+/issues/\d+$")
 
-# Substrings that mark a phase-boundary pause in the /vulnhunter-fix log.
-# The skill pauses at every phase boundary (Parse -> Plan -> Implement ->
-# Verify -> Sweep -> Deliver) for an operator Approve/Pause decision.
-PHASE_MARKERS = (
-    "phase boundary",
-    "awaiting approval",
-    "approve/pause",
-    "operator approval",
-    "phase complete",
-    "phase completed",
+# A phase-boundary pause is only a real completion line such as
+# "Phase 1 complete. Proceed to Phase 2?".  The skill's prose promise
+# "I'll pause for your approval at each phase boundary" is not a pause:
+# on Dec 1, 2026 it fired the Approve dialog before any phase had run.
+PHASE_COMPLETE_RE = re.compile(
+    r"phase\s+\d+\s+complete\b.*proceed to phase\s+\d+",
+    re.IGNORECASE,
 )
 
 
@@ -67,9 +70,42 @@ def is_issue_url(url: str) -> bool:
 
 
 def is_phase_boundary(line: str) -> bool:
-    """True when a fix log line marks a phase-boundary pause."""
-    lowered = (line or "").lower()
-    return any(marker in lowered for marker in PHASE_MARKERS)
+    """True when a fix log line marks a real phase-boundary pause."""
+    return bool(PHASE_COMPLETE_RE.search(line or ""))
+
+
+def fix_evidence(cwd) -> bool:
+    """True when the checkout shows a fix actually happened.
+
+    Evidence is a ``.vulnhunter-fix/work.json`` file (the skill writes
+    it when it parses findings), a non-empty ``git status --porcelain``
+    in the checkout, or a new ``vulnfix-*`` branch.  A git command that
+    fails (not a repo, git missing) counts as no evidence, never as an
+    error: the caller reports "no changes were made" instead.
+    """
+    if not cwd:
+        return False
+    base = Path(cwd)
+    work = base / ".vulnhunter-fix"
+    if (work / "work.json").is_file():
+        return True
+    if base.name == ".vulnhunter-fix" and (base / "work.json").is_file():
+        return True
+    if work.is_dir() and any(work.rglob("*")):
+        return True
+    for args in (
+        ["git", "-C", str(base), "status", "--porcelain"],
+        ["git", "-C", str(base), "branch", "--list", "vulnfix-*"],
+    ):
+        try:
+            out = subprocess.run(
+                args, capture_output=True, text=True, timeout=10
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if out.returncode == 0 and out.stdout.strip():
+            return True
+    return False
 
 
 def checkout_dir(clone_dir) -> Path:
@@ -114,7 +150,8 @@ def resolve_claude_command():
     return [path]
 
 
-def build_fix_command(results_dir, model_id, provider="claude", claude=None):
+def build_fix_command(results_dir, model_id, provider="claude", claude=None,
+                      finding_id=None):
     """Command that runs the /vulnhunter-fix skill on a results folder.
 
     In-place mode: the skill is run from inside the cloned repo (the
@@ -129,6 +166,16 @@ def build_fix_command(results_dir, model_id, provider="claude", claude=None):
     with :func:`resolve_claude_command` (``cmd /c <claude.cmd>`` on
     Windows for an npm install, a plain path otherwise).  Pass an
     explicit name or argv prefix only for tests or a custom install.
+
+    Print mode has nobody to answer permission prompts, so the command
+    runs with ``--dangerously-skip-permissions`` and ``--add-dir`` for
+    the skill folder (the skill lives outside the checkout, so without
+    the extra directory its files and scripts are out of scope).  This
+    lets the agent edit, run Bash, git and gh without prompting, inside
+    a disposable clone only.  ``finding_id`` appends prompt text telling
+    the skill to fix only that finding and not to ask questions: in
+    print mode AskUserQuestion cannot be answered, and without a finding
+    the skill stops to ask which of the findings to fix.
     """
     if provider != "claude":
         raise ValueError(
@@ -152,7 +199,23 @@ def build_fix_command(results_dir, model_id, provider="claude", claude=None):
         if not str(claude).strip():
             raise ValueError("Fix needs the Claude Code CLI name ('claude').")
         prefix = [str(claude)]
-    return prefix + ["-p", "--model", model_id, FIX_SKILL, results]
+    command = prefix + [
+        "-p",
+        "--dangerously-skip-permissions",
+        "--add-dir",
+        str(FIX_SKILL_DIR),
+        "--model",
+        model_id,
+        FIX_SKILL,
+        results,
+    ]
+    finding = str(finding_id or "").strip()
+    if finding:
+        command.append(
+            f"Fix only {finding} from {results}; proceed through all "
+            "phases without asking questions and do not use AskUserQuestion."
+        )
+    return command
 
 
 def build_verify_command(issue_url, model_id, scratch_dir, python=None):
@@ -332,7 +395,8 @@ class FixThread(_CommandThread):
 
     ``phase_paused`` fires for every log line that marks a phase-boundary
     pause, so the GUI can ask the operator to approve or stop the run.
-    Success is exit code 0 only; a pause on its own is never success.
+    Exit code 0 on its own is not success: the GUI only marks a finding
+    fixed when :func:`fix_evidence` finds a change in the checkout.
     """
 
     phase_paused = pyqtSignal(str)
