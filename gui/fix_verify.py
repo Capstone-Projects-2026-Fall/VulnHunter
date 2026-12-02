@@ -97,7 +97,24 @@ def default_scratch_dir(results_dir) -> Path:
         return Path(results_dir) / "verify-scratch"
     return Path.home() / ".vulnhunter_gui" / "scans" / stamp / "verify-scratch"
 
-def build_fix_command(results_dir, model_id, provider="claude", claude="claude"):
+def resolve_claude_command():
+    """Return the argv prefix that actually starts Claude Code, or None.
+
+    On Windows an npm install leaves only a ``claude.cmd`` wrapper, and
+    ``subprocess.Popen`` with ``shell=False`` cannot start a ``.cmd``
+    file, even though ``shutil.which`` finds it through PATHEXT. A
+    ``.cmd`` or ``.bat`` path must therefore be run through ``cmd /c``.
+    A real ``claude.exe`` is returned on its own.
+    """
+    path = shutil.which("claude")
+    if path is None:
+        return None
+    if sys.platform == "win32" and path.lower().endswith((".cmd", ".bat")):
+        return ["cmd", "/c", path]
+    return [path]
+
+
+def build_fix_command(results_dir, model_id, provider="claude", claude=None):
     """Command that runs the /vulnhunter-fix skill on a results folder.
 
     In-place mode: the skill is run from inside the cloned repo (the
@@ -107,6 +124,11 @@ def build_fix_command(results_dir, model_id, provider="claude", claude="claude")
     issues to harvest.  The agent CLI has no ``--mode=fix``, so there is
     no ``python -m agent`` form of this command.  No API key appears in
     the command; it is passed through the environment only.
+
+    ``claude`` is None by default, which resolves the real command
+    with :func:`resolve_claude_command` (``cmd /c <claude.cmd>`` on
+    Windows for an npm install, a plain path otherwise).  Pass an
+    explicit name or argv prefix only for tests or a custom install.
     """
     if provider != "claude":
         raise ValueError(
@@ -118,9 +140,19 @@ def build_fix_command(results_dir, model_id, provider="claude", claude="claude")
     results = str(results_dir or "").strip()
     if not results:
         raise ValueError("Fix needs the scan results folder (results_dir).")
-    if not claude:
-        raise ValueError("Fix needs the Claude Code CLI name ('claude').")
-    return [claude, "-p", "--model", model_id, FIX_SKILL, results]
+    if claude is None:
+        prefix = resolve_claude_command()
+        if prefix is None:
+            raise ValueError(
+                "Fix needs the Claude Code CLI ('claude') on PATH."
+            )
+    elif isinstance(claude, (list, tuple)):
+        prefix = list(claude)
+    else:
+        if not str(claude).strip():
+            raise ValueError("Fix needs the Claude Code CLI name ('claude').")
+        prefix = [str(claude)]
+    return prefix + ["-p", "--model", model_id, FIX_SKILL, results]
 
 
 def build_verify_command(issue_url, model_id, scratch_dir, python=None):
@@ -167,7 +199,7 @@ def preflight_fix(python=None):
         )
     if not FIX_SKILL_FILE.is_file():
         return f"The /vulnhunter-fix skill file was not found at {FIX_SKILL_FILE}."
-    if shutil.which("claude") is None:
+    if resolve_claude_command() is None:
         return (
             "The Claude Code CLI ('claude') was not found on PATH. Install "
             "Claude Code, sign in, and make sure 'gh auth status' "

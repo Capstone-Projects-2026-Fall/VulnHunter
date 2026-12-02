@@ -109,7 +109,7 @@ def make_panel(finding, ctx, fake, mode, tmp_path):
 
 def test_build_fix_command(tmp_path):
     cmd = fix_verify.build_fix_command(
-        str(tmp_path / "results"), "claude-opus-5-5"
+        str(tmp_path / "results"), "claude-opus-5-5", claude="claude"
     )
     assert cmd == [
         "claude",
@@ -133,6 +133,58 @@ def test_build_fix_command_rejects_deepseek(tmp_path):
 def test_build_fix_command_needs_results_dir():
     with pytest.raises(ValueError, match="results"):
         fix_verify.build_fix_command("", "claude-opus-5-5")
+
+
+# --- claude resolver (Windows npm install is a .cmd wrapper) ---------------
+
+CMD_PATH = r"C:\Users\tanze\AppData\Roaming\npm\claude.cmd"
+EXE_PATH = r"C:\Users\tanze\AppData\Roaming\npm\claude.exe"
+
+
+def test_resolve_claude_command_cmd_on_windows(monkeypatch):
+    monkeypatch.setattr(fix_verify.sys, "platform", "win32")
+    monkeypatch.setattr(fix_verify.shutil, "which", lambda name: CMD_PATH)
+    assert fix_verify.resolve_claude_command() == ["cmd", "/c", CMD_PATH]
+
+
+def test_resolve_claude_command_exe_on_windows(monkeypatch):
+    monkeypatch.setattr(fix_verify.sys, "platform", "win32")
+    monkeypatch.setattr(fix_verify.shutil, "which", lambda name: EXE_PATH)
+    assert fix_verify.resolve_claude_command() == [EXE_PATH]
+
+
+def test_resolve_claude_command_none(monkeypatch):
+    monkeypatch.setattr(fix_verify.shutil, "which", lambda name: None)
+    assert fix_verify.resolve_claude_command() is None
+
+
+def test_resolve_claude_command_posix_returns_path(monkeypatch):
+    monkeypatch.setattr(fix_verify.sys, "platform", "linux")
+    monkeypatch.setattr(fix_verify.shutil, "which", lambda name: "/usr/bin/claude")
+    assert fix_verify.resolve_claude_command() == ["/usr/bin/claude"]
+
+
+def test_build_fix_command_uses_cmd_on_windows(monkeypatch, tmp_path):
+    monkeypatch.setattr(fix_verify.sys, "platform", "win32")
+    monkeypatch.setattr(fix_verify.shutil, "which", lambda name: CMD_PATH)
+    cmd = fix_verify.build_fix_command(
+        str(tmp_path / "results"), "claude-opus-5-5"
+    )
+    assert cmd[:3] == ["cmd", "/c", CMD_PATH]
+    assert cmd[3:] == [
+        "-p",
+        "--model",
+        "claude-opus-5-5",
+        "/vulnhunter-fix",
+        str(tmp_path / "results"),
+    ]
+    assert "SECRET" not in " ".join(cmd)
+
+
+def test_build_fix_command_missing_claude_raises(monkeypatch, tmp_path):
+    monkeypatch.setattr(fix_verify.shutil, "which", lambda name: None)
+    with pytest.raises(ValueError, match="Claude Code CLI"):
+        fix_verify.build_fix_command(str(tmp_path / "results"), "claude-opus-5-5")
 
 
 def test_build_verify_command(tmp_path):
@@ -189,6 +241,15 @@ def test_preflight_fix_missing_claude(monkeypatch):
     assert problem and "Claude Code CLI" in problem
 
 
+def test_preflight_fix_passes_with_cmd_wrapper(monkeypatch):
+    monkeypatch.setattr(fix_verify.sys, "platform", "win32")
+    monkeypatch.setattr(
+        fix_verify.shutil, "which",
+        lambda name: CMD_PATH if name == "claude" else r"C:\Program Files\GitHub CLI\gh.exe",
+    )
+    assert fix_verify.preflight_fix() is None
+
+
 def test_preflight_verify_uses_agent_preflight(monkeypatch):
     monkeypatch.setattr(agent_scan, "preflight", lambda python=None: "boom")
     assert fix_verify.preflight_verify() == "boom"
@@ -242,6 +303,37 @@ def test_fix_thread_phase_pause_is_signalled(app, fake_runner, tmp_path):
     assert got["phases"], "no phase_paused signal was emitted"
     assert "Awaiting approval" in got["phases"][0]
     assert got["done"][0]
+
+
+def test_fix_thread_launches_resolved_command(app, tmp_path, monkeypatch):
+    """Launch the shape resolve_claude_command() returns, for real.
+
+    On Windows that is ["cmd", "/c", <claude.cmd>]; elsewhere it is a
+    plain executable path. The old thread tests bypassed the builder
+    with [sys.executable, fake, ...], which is why the WinError 2
+    shipped with the suite green.
+    """
+    if sys.platform == "win32":
+        script = tmp_path / "fake_claude.cmd"
+        script.write_text("@echo starting resolved\r\n@echo done\r\n")
+        resolved = ["cmd", "/c", str(script)]
+    else:
+        script = tmp_path / "fake_claude"
+        script.write_text("#!/bin/sh\necho starting resolved\necho done\n")
+        script.chmod(0o755)
+        resolved = [str(script)]
+    monkeypatch.setattr(fix_verify.shutil, "which", lambda name: str(script))
+    assert fix_verify.resolve_claude_command() == resolved
+    env = agent_scan.build_env("claude", "SECRET-KEY", "claude-opus-5-5")
+    thread = fix_verify.FixThread(resolved, env, cwd=str(tmp_path))
+    got = {"lines": [], "done": None}
+    thread.line.connect(got["lines"].append)
+    thread.done.connect(lambda *a: got.__setitem__("done", a))
+    thread.start()
+    assert wait_until(lambda: got["done"] is not None), "thread did not finish"
+    thread.wait()
+    assert got["done"][0]
+    assert any("done" in line for line in got["lines"])
 
 
 def test_verify_thread_ok_and_fail(app, fake_runner, tmp_path):
