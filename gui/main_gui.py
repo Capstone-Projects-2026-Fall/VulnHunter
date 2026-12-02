@@ -1770,21 +1770,9 @@ class FindingPanel(QFrame):
         "Fix accepted: the /vulnhunter-fix run finished (exit 0). "
         "Check the run log and the branch or pull request it opened."
     )
-    FIX_NO_CHANGES_NOTE = (
-        "Fix finished (exit 0) but no changes were made -- check the run log."
-    )
     VERIFIED_NOTE = (
         "Verified: python -m agent --mode=verify passed for this finding's "
         "GitHub issue (exit 0)."
-    )
-    NO_FIX_CONTEXT_NOTE = (
-        "Accept fix needs a live scan first: no repository, results or model "
-        "is attached to this finding."
-    )
-    NO_ISSUE_NOTE = (
-        "Verify needs a GitHub issue URL for this finding. Live scans use "
-        "--no-issues, so their findings have no issue URL and cannot be "
-        "verified this way."
     )
     REASON_PROMPT = "Choose a reason"
 
@@ -3367,6 +3355,8 @@ class MainWindow(QMainWindow):
         if record.mode == "Live":  # demo replays are not saved; only live scans persist
             self._live_history.insert(0, record)
             save_live_history(self._live_history, self.history_path)
+            if self.scan_page.record_recent_repo is not None:
+                self.scan_page.record_recent_repo(record.repo)
         self.history_page.refresh(self.history)
 
     def _clamp_zoom(self, zoom):

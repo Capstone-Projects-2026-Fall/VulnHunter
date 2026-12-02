@@ -232,3 +232,20 @@ def test_scan_page_without_a_window_has_no_recent_repos(qapp):
     assert page._recent_completer.model().stringList() == []
     page.refresh_recent_repos(["https://github.com/org/repo"])
     assert page._recent_completer.model().stringList() == ["https://github.com/org/repo"]
+
+
+def test_a_finished_live_scan_adds_its_repo_to_recent_repos(qapp, tmp_path):
+    """add_record is where a finished scan lands, so it is where the repo is
+    remembered. Before this fix nothing ever called record_recent_repo."""
+    settings = QSettings(str(tmp_path / "app.ini"), QSettings.IniFormat)
+    window = MainWindow(settings=settings, history_path=tmp_path / "history.json")
+    assert window.scan_page._recent_completer.model().stringList() == []
+    window.add_record(ScanRecord(repo="https://github.com/org/repo", model="DeepSeek",
+                                 mode="Live", date="Dec 2, 2026", findings=[], output=[]))
+    assert window.scan_page._recent_completer.model().stringList() == [
+        "https://github.com/org/repo"]
+    # A demo replay must not add its sample repo.
+    window.add_record(ScanRecord(repo="sample-org/sample-backend", model="DeepSeek",
+                                 mode="Demo", date="Dec 2, 2026", findings=[], output=[]))
+    assert window.scan_page._recent_completer.model().stringList() == [
+        "https://github.com/org/repo"]
