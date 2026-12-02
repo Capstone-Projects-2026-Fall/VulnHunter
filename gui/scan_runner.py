@@ -165,10 +165,15 @@ def build_env(provider, api_key="", base_env=None, model="", base_url=""):
     return env
 
 
-def build_command(prompt, model="opus", tools=None):
-    """claude argv for a headless run that streams JSON events to stdout. tools defaults to the scan's."""
+def build_command(model="opus", tools=None):
+    """claude argv for a headless run that streams JSON events to stdout. tools defaults to the scan's.
+
+    The prompt is NOT in argv: it goes on stdin instead (see LiveScan._run). On Windows the
+    claude command is a .cmd shim and cmd.exe cuts an argument off at its first newline, so a
+    multi-line prompt passed as an argument would arrive truncated and the scan would fail.
+    """
     return [
-        "claude", "-p", prompt,
+        "claude", "-p",
         "--model", model or "opus",
         "--output-format", "stream-json", "--verbose",
         "--permission-mode", "acceptEdits",
@@ -234,7 +239,9 @@ def python3_shim_dir(python=None, home=None):
     opens the Store instead of running Python.  This creates a shim
     under ``~/.vulnhunter_gui/bin`` by hard-linking (or copying) the
     current Python executable to ``python3`` / ``python3.exe``, so the
-    Fix subprocess can find a real ``python3`` on its PATH.  The shim
+    Fix subprocess can find a real ``python3`` on its PATH. On Windows inside a
+    venv the base interpreter is used instead: a venv python.exe only runs next
+    to its own pyvenv.cfg and a shim copied from it exits 106. The shim
     is for Fix only, inside the user's own home folder, and is
     idempotent: an existing shim file is reused.  Returns the folder
     Path, or None when the shim could not be created.
@@ -248,6 +255,12 @@ def python3_shim_dir(python=None, home=None):
     if target.is_file():
         return base
     src = Path(python or sys.executable)
+    if sys.platform == "win32" and sys.prefix != sys.base_prefix:
+        # Inside a venv, python.exe only runs next to its own pyvenv.cfg, so a shim
+        # copied from it exits 106 ("failed to locate pyvenv.cfg"). Shim the base
+        # interpreter instead: it runs standalone from anywhere.
+        base_exe = getattr(sys, "_base_executable", None) or str(Path(sys.base_prefix) / "python.exe")
+        src = Path(base_exe)
     try:
         try:
             os.link(src, target)

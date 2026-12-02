@@ -231,10 +231,10 @@ class LiveScan(QObject):
             return self._fail(f"Could not create the verify folder: {e}")
         self.target, self.results_dir = Path(repo), Path(results_dir)
         prompt = build_verify_prompt(repo, results_dir, finding_ids, self._verify_out)
-        argv = build_command(prompt, self._cli_model(), VERIFY_TOOLS)
+        argv = build_command(self._cli_model(), VERIFY_TOOLS)
         self.line.emit(f"Verifying {', '.join(finding_ids)} in {repo} ({provider}, read-only)")
         self._started = time.monotonic()
-        self._run(claude, argv[1:], str(repo), env, self._after_verify)
+        self._run(claude, argv[1:], str(repo), env, self._after_verify, stdin_text=prompt)
 
     def _after_verify(self, code):
         if self._stopping:
@@ -281,16 +281,17 @@ class LiveScan(QObject):
             return self._fail(f"Could not create the results folder: {e}")
         self.target = Path(target)
         branch, repo_url = scan_metadata(target)
-        argv = build_command(build_prompt(target, self.results_dir, branch, repo_url), self._cli_model())
+        argv = build_command(self._cli_model())
         self.line.emit(f"Scanning {target} ({self._provider}, read-only)")
         # "Results folder:" on purpose: the stage helper reads a bare
         # "Results:" line as the scan finishing (stage 3), and this
         # folder is only being prepared here, before the scan starts.
         self.line.emit(f"Results folder: {self.results_dir}")
         self._started = time.monotonic()
-        self._run(claude, argv[1:], str(target), env, self._after_claude)
+        self._run(claude, argv[1:], str(target), env, self._after_claude,
+                  stdin_text=build_prompt(target, self.results_dir, branch, repo_url))
 
-    def _run(self, program, args, cwd, env, on_exit):
+    def _run(self, program, args, cwd, env, on_exit, stdin_text=None):
         process = QProcess(self)
         process.setWorkingDirectory(cwd)
         if env is not None:
@@ -305,6 +306,12 @@ class LiveScan(QObject):
         self._buffer = b""
         self.process = process
         process.start(program, args)
+        if stdin_text is not None:
+            # The prompt goes through stdin, not argv: on Windows the claude
+            # command is a .cmd shim and cmd.exe cuts an argument off at its
+            # first newline, so a multi-line prompt would arrive truncated.
+            # `claude -p` with no prompt argument reads it from stdin.
+            process.write(stdin_text.encode("utf-8"))
         process.closeWriteChannel()
 
     # ---- output

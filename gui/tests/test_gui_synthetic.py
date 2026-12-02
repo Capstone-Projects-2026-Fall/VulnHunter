@@ -104,8 +104,9 @@ def test_finished_scan_is_added_to_history_and_can_be_reopened(qapp):
     assert window.scan_page.table.rowCount() == len(SAMPLE_FINDINGS)
 
 
-def test_seed_history_is_shown_on_startup(qapp):
-    window = MainWindow()
+def test_seed_history_is_shown_on_startup(qapp, tmp_path):
+    # Isolated history: the real history.json (live scans) must not leak in.
+    window = MainWindow(history_path=tmp_path / "history.json")
     assert window.history_page.table.rowCount() == len(SEED_HISTORY)
 
 
@@ -1627,9 +1628,10 @@ def test_sorting_closes_the_details_and_keeps_the_selection(qapp):
     assert page._current_finding().id == "VULN-005"
 
 
-def test_board_lists_the_latest_scan_of_each_repo(qapp):
+def test_board_lists_the_latest_scan_of_each_repo(qapp, tmp_path):
     from gui.data.mock_data import latest_scan_indexes
-    window = MainWindow(QSettings())
+    # Isolated history: the real history.json (live scans) must not leak in.
+    window = MainWindow(QSettings(), history_path=tmp_path / "history.json")
     page = window.findings_page
     page.refresh(window.history)
     latest = latest_scan_indexes(window.history)

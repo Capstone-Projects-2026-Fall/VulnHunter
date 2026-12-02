@@ -71,7 +71,9 @@ def qapp():
 
 
 def test_default_history_path_is_beside_the_scan_clones(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # Path.home() reads USERPROFILE on Windows, not HOME, so point it at the
+    # temp home directly instead of relying on an environment variable.
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
     assert default_history_path() == tmp_path / "home" / ".vulnhunter_gui" / "history.json"
 
 
@@ -142,9 +144,10 @@ def test_import_results_dir_to_history_derives_clone_dir(tmp_path):
     assert record.clone_dir == str(tmp_path / "20261201-181328")
 
 
-def test_clone_dir_for_results_needs_a_nested_path():
+def test_clone_dir_for_results_needs_a_nested_path(tmp_path):
     from gui.agent_scan import clone_dir_for_results
-    assert clone_dir_for_results("/a/b/c") == "/a"
+    nested = tmp_path / "a" / "b" / "c"
+    assert clone_dir_for_results(str(nested)) == str(tmp_path / "a")
     assert clone_dir_for_results("/results") == ""
     assert clone_dir_for_results("results") == ""
 

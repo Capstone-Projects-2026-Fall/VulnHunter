@@ -178,7 +178,12 @@ def test_deepseek_env_falls_back_to_shell_key_and_needs_one():
 
 def test_claude_env_drops_deepseek_routing():
     env = scan_runner.build_env("claude", KEY, base_env={"ANTHROPIC_BASE_URL": "x", "ANTHROPIC_AUTH_TOKEN": "y"})
-    assert env == {"ANTHROPIC_API_KEY": KEY}
+    expected = {"ANTHROPIC_API_KEY": KEY}
+    if os.name == "nt":
+        # Windows only: the sandbox is unavailable in this app, so the CLI must
+        # not fail when it cannot start one (Batch 5 fix).
+        expected["VULNHUNT_SANDBOX_FAIL_IF_UNAVAILABLE"] = "false"
+    assert env == expected
     with pytest.raises(ValueError):
         scan_runner.build_env("gemini", KEY, base_env={})
 
@@ -188,9 +193,9 @@ def test_model_and_base_url_from_the_api_screen():
     assert (env["ANTHROPIC_DEFAULT_OPUS_MODEL"], env["ANTHROPIC_BASE_URL"]) == ("deepseek-x", "https://gw/anthropic")
     env = scan_runner.build_env("claude", KEY, base_env={}, base_url="https://proxy")
     assert env["ANTHROPIC_BASE_URL"] == "https://proxy"
-    argv = scan_runner.build_command("P", "claude-opus-5-5")
+    argv = scan_runner.build_command("claude-opus-5-5")
     assert argv[argv.index("--model") + 1] == "claude-opus-5-5"
-    assert scan_runner.build_command("P", "")[4] == "opus"
+    assert scan_runner.build_command("")[3] == "opus"
 
 
 def test_verify_prompt_and_verdicts(tmp_path):
@@ -203,7 +208,7 @@ def test_verify_prompt_and_verdicts(tmp_path):
     (out / "verify_disposition.json").write_text(json.dumps({"dispositions": [
         {"finding_id": "VULN-001", "verdict": "NOT_FIXED", "rationale": "still concatenated"}]}))
     assert scan_runner.read_verdicts(out) == {"VULN-001": ("NOT_FIXED", "still concatenated")}
-    argv = scan_runner.build_command("P", "opus", scan_runner.VERIFY_TOOLS)
+    argv = scan_runner.build_command("opus", scan_runner.VERIFY_TOOLS)
     assert "Edit" in argv[argv.index("--allowedTools") + 1] and "Bash" in argv[argv.index("--disallowedTools") + 1]
 
 
@@ -269,8 +274,9 @@ def test_answer_values():
 
 
 def test_command_is_read_only_and_never_holds_the_key():
-    argv = scan_runner.build_command("PROMPT")
-    assert argv[:3] == ["claude", "-p", "PROMPT"]
+    argv = scan_runner.build_command()
+    assert argv[:2] == ["claude", "-p"]
+    assert argv.count("-p") == 1  # the prompt goes on stdin, never in argv
     tools = argv[argv.index("--allowedTools") + 1].split(",")
     assert "Bash" not in tools
     assert "Bash" in argv[argv.index("--disallowedTools") + 1].split(",")
@@ -333,7 +339,7 @@ def test_events_become_log_lines_and_phases(tmp_path):
     lines, paths = describe_event({"type": "assistant", "message": {"content": [
         {"type": "text", "text": "Looking around."},
         {"type": "tool_use", "name": "Read", "input": {"file_path": str(tmp_path / "src" / "app.py")}}]}}, tmp_path)
-    assert lines == ["Looking around.", "Read src/app.py"]
+    assert lines == ["Looking around.", f"Read src{os.sep}app.py"]
     lines, _ = describe_event({"type": "user", "message": {"content": [
         {"type": "tool_result", "is_error": True, "content": "Permission denied\nmore"}]}}, tmp_path)
     assert lines == ["  ! Permission denied"]
