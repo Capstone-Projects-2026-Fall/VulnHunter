@@ -32,6 +32,41 @@ _PHASE_MARKERS = [
 
 STOP_GRACE_MS = 3000
 
+# Stages shown in the inline scan status on the Scan page, in order. A live scan
+# never reports a total, so the bar is indeterminate and the stage is the progress.
+LIVE_STAGE_NAMES = ("Cloning", "Reading files", "Analyzing", "Saving results")
+
+
+def provider_for_label(label: str) -> str:
+    """'Claude Opus' -> 'claude', 'DeepSeek' -> 'deepseek'. Raises ValueError otherwise."""
+    text = (label or "").lower().strip()
+    for key in ("claude", "deepseek"):
+        if text.startswith(key):
+            return key
+    raise ValueError(f"Unsupported model '{label}'. Live scans support Claude and DeepSeek.")
+
+
+def format_elapsed(seconds) -> str:
+    """Seconds as mm:ss, for the scan timer."""
+    seconds = max(0, int(seconds))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def stage_for_line(line: str, current: int = 0) -> int:
+    """Stage (0 to 3) a live-scan log line belongs to. Unknown lines keep the
+    current stage, and the stage never moves backwards."""
+    text = line or ""
+    if text.startswith("Results:") or "Results saved to" in text \
+            or text.startswith("[done]") or text.startswith("[+]"):
+        return max(current, 3)
+    if "Starting Claude SDK" in text or text.startswith("[phase"):
+        return max(current, 2)
+    if "Read(" in text or "Clone complete" in text:
+        return max(current, 1)
+    if "Cloning" in text or "agent.clone" in text or text.startswith("[scan]"):
+        return max(current, 0)
+    return current
+
 # Expected stderr lines that only confuse: a DeepSeek key replaces the claude.ai login.
 QUIET_STDERR = ("claude.ai connectors are disabled",)
 
@@ -155,6 +190,10 @@ class LiveScan(QObject):
         """model and base_url come from the API screen; blank keeps the defaults."""
         self._provider, self._api_key = provider, api_key
         self._model, self._base_url = model, base_url
+        if provider == "deepseek" and (base_url or "").strip().rstrip("/").endswith("/v1"):
+            return self._fail(
+                f"DeepSeek base URL must not end in /v1 (the CLI appends /v1/messages itself), got {base_url}. "
+                "Remove /v1 from the base URL, for example https://api.deepseek.com/anthropic.")
         target_text = target_text.strip()
         if is_repo_url(target_text):
             git = find_program("git")
@@ -178,6 +217,10 @@ class LiveScan(QObject):
         """Run /vulnhunt-fix-verify on the scanned folder for these findings (read-only)."""
         self._provider, self._api_key = provider, api_key
         self._model, self._base_url = model, base_url
+        if provider == "deepseek" and (base_url or "").strip().rstrip("/").endswith("/v1"):
+            return self._fail(
+                f"DeepSeek base URL must not end in /v1 (the CLI appends /v1/messages itself), got {base_url}. "
+                "Remove /v1 from the base URL, for example https://api.deepseek.com/anthropic.")
         found = self._claude_and_env()
         if found is None:
             return
@@ -240,7 +283,10 @@ class LiveScan(QObject):
         branch, repo_url = scan_metadata(target)
         argv = build_command(build_prompt(target, self.results_dir, branch, repo_url), self._cli_model())
         self.line.emit(f"Scanning {target} ({self._provider}, read-only)")
-        self.line.emit(f"Results: {self.results_dir}")
+        # "Results folder:" on purpose: the stage helper reads a bare
+        # "Results:" line as the scan finishing (stage 3), and this
+        # folder is only being prepared here, before the scan starts.
+        self.line.emit(f"Results folder: {self.results_dir}")
         self._started = time.monotonic()
         self._run(claude, argv[1:], str(target), env, self._after_claude)
 

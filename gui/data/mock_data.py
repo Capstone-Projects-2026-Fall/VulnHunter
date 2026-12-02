@@ -42,15 +42,15 @@ class ScanRecord:
     tokens: str = "n/a"
     duration: str = "n/a"
     results_dir: str = ""  # live scans: the *_VULNHUNT_RESULTS_* folder
+    clone_dir: str = ""
 
 
 # Model menu label -> model ID shown in the scan log. Matches vulnhunt.sh, where
-# the DeepSeek option maps Opus to deepseek-v4-pro. OpenAI and Gemini stay disabled.
+# the DeepSeek option maps Opus to deepseek-v4-pro. Only Claude and DeepSeek are offered.
 MODEL_IDS = {
     "Claude Opus": "claude-opus-5-5",
     "DeepSeek": "deepseek-v4-pro",
 }
-DISABLED_MODELS = ["OpenAI", "Gemini"]
 
 # Severity tiers, highest first. This is the only place that sets the order:
 # reverse this list to flip the table sort and the tracker rows. (The repo's

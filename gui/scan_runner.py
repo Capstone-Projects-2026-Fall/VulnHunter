@@ -8,7 +8,9 @@ environment, never into the command line or a file.
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -132,6 +134,10 @@ def build_env(provider, api_key="", base_env=None, model="", base_url=""):
     model and base_url come from the API screen; blank keeps the defaults above.
     """
     env = dict(os.environ if base_env is None else base_env)
+    if os.name == "nt":
+        # Windows: the sandbox is unavailable in this app, so the CLI
+        # must not fail when it cannot start one (Batch 5 fix).
+        env["VULNHUNT_SANDBOX_FAIL_IF_UNAVAILABLE"] = "false"
     if provider == "deepseek":
         key = api_key or env.get("DEEPSEEK_API_KEY", "")
         if not key:
@@ -214,6 +220,54 @@ def build_fix_prompt(results_dir, finding_id):
             f"in in-place mode. Start with {finding_id}.")
 
 
+def python3_shim_name():
+    """The python3 executable name on this platform."""
+    return "python3.exe" if sys.platform == "win32" else "python3"
+
+
+def python3_shim_dir(python=None, home=None):
+    """Ensure a real ``python3`` executable exists, return its folder.
+
+    The skill calls ``python3`` in about 30 places (preflight and every
+    later phase), but Windows Python ships only ``python.exe`` and the
+    ``python3`` name on Taha's machine is a Windows Store alias that
+    opens the Store instead of running Python.  This creates a shim
+    under ``~/.vulnhunter_gui/bin`` by hard-linking (or copying) the
+    current Python executable to ``python3`` / ``python3.exe``, so the
+    Fix subprocess can find a real ``python3`` on its PATH.  The shim
+    is for Fix only, inside the user's own home folder, and is
+    idempotent: an existing shim file is reused.  Returns the folder
+    Path, or None when the shim could not be created.
+    """
+    base = (Path(home) if home else Path.home()) / ".vulnhunter_gui" / "bin"
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    target = base / python3_shim_name()
+    if target.is_file():
+        return base
+    src = Path(python or sys.executable)
+    try:
+        try:
+            os.link(src, target)
+        except OSError:
+            shutil.copy2(src, target)
+    except OSError:
+        return None
+    return base if target.is_file() else None
+
+
+def add_python3_shim_to_env(env, python=None, home=None):
+    """Return a copy of ``env`` with the python3 shim dir first on PATH."""
+    new_env = dict(env or {})
+    shim_dir = python3_shim_dir(python=python, home=home)
+    if shim_dir is not None:
+        path = new_env.get("PATH", os.environ.get("PATH", ""))
+        new_env["PATH"] = str(shim_dir) + os.pathsep + path if path else str(shim_dir)
+    return new_env
+
+
 def fix_env(provider, api_key="", model="", base_url="", results_dir="", base_env=None):
     """Environment for the fix session worker: the scan's provider routing, plus RESULTS_PATH.
 
@@ -225,4 +279,4 @@ def fix_env(provider, api_key="", model="", base_url="", results_dir="", base_en
     env.pop("DEEPSEEK_API_KEY", None)
     env.pop("ANTHROPIC_API_KEY", None)
     env["RESULTS_PATH"] = str(results_dir)
-    return env
+    return add_python3_shim_to_env(env)

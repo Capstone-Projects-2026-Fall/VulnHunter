@@ -101,7 +101,8 @@ def run_live_scan(qapp, tmp_path, target, monkeypatch):
     """A main window with a finished live scan of target (fake claude), on the Scan page."""
     import gui.main_gui as gui
     monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
-    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
     window.new_scan()
     page = window.scan_page
     page.repo.setText(str(target))
@@ -435,7 +436,11 @@ def test_live_scan_stop(qapp, fake_claude, target, monkeypatch):
 def test_scan_page_runs_a_live_scan(qapp, fake_claude, target, tmp_path, monkeypatch):
     import gui.main_gui as gui
     monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
-    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    # History lives in history.json, not in the settings file, so this test
+    # uses a throwaway history file: the real one is shared with other runs.
+    history_path = str(tmp_path / "history.json")
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                            history_path=history_path)
     window.new_scan()
     page = window.scan_page
     records = []
@@ -456,12 +461,14 @@ def test_scan_page_runs_a_live_scan(qapp, fake_claude, target, tmp_path, monkeyp
     assert page.progress is None and page.scan_btn.isEnabled()
     assert page.repo_chart_card.isHidden()
     # Saved for the next session, with its findings' report details.
-    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=history_path)
     saved = again.history[0]
     assert (saved.repo, saved.mode, saved.results_dir) == (record.repo, "Live", record.results_dir)
     assert saved.findings[0].details["entry_point"] == "GET /search"
     again.delete_scan(0)
-    third = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    third = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=history_path)
     assert not any(r.results_dir for r in third.history)
 
 
@@ -470,7 +477,8 @@ def test_verify_button_on_a_live_finding(qapp, fake_claude, target, tmp_path, mo
     import gui.main_gui as gui
     monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
     monkeypatch.setenv("FAKE_VERDICT", verdict)
-    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
     window.new_scan()
     page = window.scan_page
     page.repo.setText(str(target))
@@ -492,14 +500,16 @@ def test_verify_button_on_a_live_finding(qapp, fake_claude, target, tmp_path, mo
         time.sleep(0.01)
     assert finding.status == status
     assert f"Verify: {verdict}. fake rationale" == page.panel.action_note.text()
-    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
     assert next(f for f in again.history[0].findings if f.id == "VULN-001").status == status
 
 
 def test_accept_fix_on_a_live_finding(qapp, fake_claude, target, tmp_path, monkeypatch):
     import gui.main_gui as gui
     monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
-    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
     window.new_scan()
     page = window.scan_page
     page.repo.setText(str(target))
@@ -642,7 +652,8 @@ def test_fix_lifecycle(qapp, fake_claude, fake_gh, target, tmp_path, monkeypatch
     assert page.panel.action_note.text() == "Verify: FIXED. fake rationale"
     assert page.pr_banner.isHidden()
 
-    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
     saved = {f.id: f for f in again.history[0].findings}
     assert saved["VULN-002"].status == "Verified" and saved["VULN-002"].details["pr_number"] == 7
 
@@ -655,7 +666,8 @@ def test_fix_session_without_a_pull_request_restores_status(qapp, fake_claude, t
     ctx = page._fix_context(by_id["VULN-001"])
     page._on_fix_selected(ctx, ["VULN-002"])
     assert by_id["VULN-002"].status == "Fixing"
-    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
     assert {f.id: f for f in again.history[0].findings}["VULN-002"].status == "Open"  # stale Fixing is not kept
     page._on_fix_ended(ctx, "", [])
     assert statuses(by_id, "VULN-001", "VULN-002") == before
@@ -765,7 +777,8 @@ def test_clean_fix_files(qapp, fake_claude, target, tmp_path, monkeypatch):
 
 def test_connected_settings_are_used_for_that_provider_only(qapp, tmp_path):
     import gui.main_gui as gui
-    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
     window.connector_page.settings["deepseek"]["api_key"] = KEY
     window.connector_page.connected.emit("deepseek", "DeepSeek")
     page = window.scan_page
@@ -776,3 +789,32 @@ def test_connected_settings_are_used_for_that_provider_only(qapp, tmp_path):
     assert page._connection_for("claude") == {}
     window.connector_page.disconnected.emit()
     assert page._connection_for("deepseek") == {}
+
+
+def test_live_scan_shows_inline_status_and_timer(qapp, fake_claude, target, tmp_path, monkeypatch):
+    """The Scan page shows the live-scan stage and elapsed time inline while a
+    scan runs, and the total time stays readable when it finishes."""
+    import gui.main_gui as gui
+    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
+    window.new_scan()
+    page = window.scan_page
+    records = []
+    page.finished.connect(records.append)
+    assert not page._live_status.isVisibleTo(page)
+    page.repo.setText(str(target))
+    page.model_box.setCurrentText("DeepSeek")
+    page.demo.setChecked(False)
+    page.start_scan()
+    assert page._live_status.isVisibleTo(page)
+    assert page._live_stage_label.text() == "Cloning..."
+    assert page._live_timer.isActive()
+    deadline = time.monotonic() + 20
+    while not records and page._live is not None and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert records, page.output.toPlainText()
+    assert page._live_stage_label.text() == "Done"
+    assert not page._live_timer.isActive()
+    assert page._live_status.isVisibleTo(page)  # total time stays readable

@@ -12,6 +12,8 @@ mock GUI behaves as designed; they do not test real VulnHunter output.
 from dataclasses import replace
 
 import pytest
+import sys
+import time
 from PyQt5.QtCore import QEvent, QPoint, Qt
 from PyQt5.QtGui import QKeyEvent
 from PyQt5.QtCore import QSettings
@@ -20,7 +22,7 @@ from PyQt5.QtWidgets import QApplication, QLabel
 from gui import main_gui as gui
 from gui.main_gui import HistoryPage, MainWindow, ScanPage
 from gui.data.mock_data import (
-    DISABLED_MODELS, MODEL_IDS, SAMPLE_FINDINGS, SAMPLE_OUTPUT, SAMPLE_SNIPPETS, SEED_HISTORY,
+    MODEL_IDS, SAMPLE_FINDINGS, SAMPLE_OUTPUT, SAMPLE_SNIPPETS, SEED_HISTORY,
     SEVERITY_ORDER, Finding, code_url, sample_fix, sample_issue, sample_snippet, split_location,
 )
 
@@ -38,6 +40,16 @@ def qapp():
     if app is None:
         app = QApplication([])
     yield app
+
+
+def wait_until(cond, timeout=15.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        QApplication.processEvents()
+        time.sleep(0.05)
+    return cond()
 
 
 def run_demo_scan(page):
@@ -204,18 +216,27 @@ def test_live_scan_without_a_target_asks_for_one(qapp):
     assert page._live is None and page.scan_btn.isEnabled()
 
 
+def test_main_window_wires_scan_page_settings_to_connector_page(qapp):
+    window = MainWindow()
+    assert window.scan_page.settings_provider == window.connector_page.get_settings
+    index = window.connector_page.provider_box.findData("deepseek")
+    assert index >= 0
+    window.connector_page.provider_box.setCurrentIndex(index)
+    window.connector_page.api_key.setText("<redacted>")
+    settings = window.scan_page.settings_provider("deepseek")
+    assert settings["api_key"] == "<redacted>"
+    assert settings["base_url"] == "https://api.deepseek.com/anthropic"
+
+
 # Model dropdown
 
-def test_model_dropdown_enabled_and_disabled_entries(qapp):
+def test_model_dropdown_offers_only_claude_and_deepseek(qapp):
     page = ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
     model = page.model_box.model()
-    enabled = [page.model_box.itemText(i) for i in range(page.model_box.count())
-               if model.item(i).isEnabled()]
-    disabled = [page.model_box.itemText(i) for i in range(page.model_box.count())
-                if not model.item(i).isEnabled()]
-    assert enabled == list(MODEL_IDS)
-    assert len(disabled) == len(DISABLED_MODELS)
-    assert all("not available yet" in name for name in disabled)
+    items = [page.model_box.itemText(i) for i in range(page.model_box.count())]
+    assert items == list(MODEL_IDS) == ["Claude Opus", "DeepSeek"]
+    assert all(model.item(i).isEnabled() for i in range(page.model_box.count()))
+    assert not any("openai" in name.lower() or "gemini" in name.lower() for name in items)
 
 
 def test_model_dropdown_selection_can_change(qapp):
@@ -457,7 +478,8 @@ def test_home_page_widgets_use_the_sized_object_names(qapp):
     assert home.findChild(gui.QPushButton, "homeNewScan") is not None
 
 
-# Findings open under their row; Accept fix, Dispute and Verify (all mocked)
+# Findings open under their row; Accept fix and Verify run the real agent, Dispute is mocked.
+
 
 def scan_with_findings(qapp):
     page = ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
@@ -573,25 +595,6 @@ def test_the_details_row_gets_the_height_it_needs(qapp):
     page.panel.dispute_btn.click()  # the inline form makes it taller
     assert page.table.rowHeight(page._detail_row) > before
     window.close()
-
-
-def test_accept_fix_then_verify(qapp):
-    page = scan_with_findings(qapp)
-    panel = open_finding(page, "VULN-005")
-    finding = panel.finding
-    assert not panel.verify_btn.isEnabled() and panel.verify_btn.toolTip() == "Accept the fix first."
-
-    panel.accept_btn.click()
-    assert finding.status == "Fix accepted"
-    assert table_column(page, 4)[page._rows.index(finding)] == "Fix accepted"
-    assert not panel.accept_btn.isEnabled() and panel.verify_btn.isEnabled()
-    assert "Nothing was changed" in panel.action_note.text()
-    assert gui.status_group(finding.status) == "In progress"
-
-    panel.verify_btn.click()
-    assert finding.status == "Verified" and not panel.verify_btn.isEnabled()
-    assert "Mocked" in panel.action_note.text()
-    assert table_column(page, 4)[page._rows.index(finding)] == "Verified"
 
 
 def test_dispute_needs_a_reason_and_other_needs_a_note(qapp):
@@ -1342,11 +1345,13 @@ def test_status_change_keeps_the_row_colour(qapp):
     from PyQt5.QtGui import QColor
     page = scan_with_findings(qapp)
     panel = open_finding(page, "VULN-005")
-    panel.accept_btn.click()
+    # Accept fix no longer flips the status on sample data, so change it
+    # the way a real fix run would and check the row keeps its colour.
+    panel.finding.status = "Fix accepted"
+    panel._done()
     row = page._rows.index(panel.finding)
     assert page.table.item(row, 4).text() == "Fix accepted"
     assert page.table.item(row, 4).background().color() == QColor(gui.SEVERITY_COLORS["High"][0])
-
 
 def test_tracker_counts_use_the_tier_colours(qapp):
     tracker = gui.SeverityTracker()
@@ -1718,7 +1723,11 @@ def test_choosing_a_finding_opens_its_scan_with_the_details_open(qapp):
 
 
 def test_a_dispute_shows_up_on_the_board(qapp):
-    window = MainWindow(QSettings())
+    # Use the default settings (patched by isolated_settings to a temp
+    # file): a real QSettings() persists disputes to
+    # ~/.config/Unknown Organization.conf, so a second run would see
+    # "Disputed 2" instead of "Disputed 1".
+    window = MainWindow()
     window.show_findings()
     board = window.findings_page
     row = next(r for r, (_i, _repo, f) in enumerate(board._shown) if f.status == "Open")
@@ -1776,12 +1785,20 @@ def test_pressing_the_action_buttons_does_not_jump_to_the_bottom(qapp):
     panel = open_finding(page, "VULN-005")
     qapp.processEvents()
     bar = page.table.verticalScrollBar()
-    for button in (panel.accept_btn, panel.verify_btn, panel.dispute_btn):
+    for button in (panel.accept_btn, panel.verify_btn):
         button.click()
         qapp.processEvents()
         # moves by at most a few lines, never to the end of the table
         assert bar.value() < bar.maximum() - 100
         assert page.table.rowViewportPosition(page._rows.index(panel.finding)) > -page.table.rowHeight(0)
+    # Dispute now opens the decision form (it used to be disabled here
+    # because Accept fix had already flipped the status to Verified).
+    # Opening the form grows the panel and scrolls it into view, but the
+    # table must still not jump to the end.
+    panel.dispute_btn.click()
+    qapp.processEvents()
+    assert panel.decision_form.isVisible()
+    assert bar.value() < bar.maximum() - 100
     window.close()
 
 

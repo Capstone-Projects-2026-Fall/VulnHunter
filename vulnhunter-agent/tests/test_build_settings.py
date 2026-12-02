@@ -307,6 +307,42 @@ class TestBuildClaudeSettings:
         env = json.loads(build_claude_settings(cfg, "sk-passed", model="claude-opus-4-8"))["env"]
         assert env["ANTHROPIC_API_KEY"] == "sk-passed"
 
+    def test_deepseek_mode_sets_base_url_and_auth_token_not_api_key(
+        self, agent_config: Callable[..., AgentConfig]
+    ) -> None:
+        cfg = agent_config(
+            anthropic=AnthropicConfig(
+                model="deepseek-chat",
+                auth_mode="deepseek",
+                api_key="sk-deepseek-test",
+                base_url="https://api.deepseek.com/anthropic",
+            )
+        )
+        env = json.loads(
+            build_claude_settings(cfg, "sk-deepseek-token", model="deepseek-chat")
+        )["env"]
+        assert env["ANTHROPIC_BASE_URL"] == "https://api.deepseek.com/anthropic"
+        assert not env["ANTHROPIC_BASE_URL"].endswith("/v1")
+        assert env["ANTHROPIC_AUTH_TOKEN"] == "sk-deepseek-token"
+        assert "ANTHROPIC_API_KEY" not in env
+        allowed = _build_sandbox(cfg)["network"]["allowedDomains"]
+        assert "api.deepseek.com" in allowed
+        assert "api.anthropic.com" not in allowed
+
+        # Same call with a Claude config is unchanged.
+        claude_cfg = agent_config(
+            anthropic=AnthropicConfig(
+                model="claude-opus-4-8",
+                auth_mode="api_key",
+                api_key="sk-fromconfig",
+            )
+        )
+        claude_env = json.loads(
+            build_claude_settings(claude_cfg, "", model="claude-opus-4-8")
+        )["env"]
+        assert claude_env["ANTHROPIC_API_KEY"] == "sk-fromconfig"
+        assert "ANTHROPIC_BASE_URL" not in claude_env
+
     def test_sigv4_sets_bedrock_but_omits_bearer_and_skip_auth(
         self, agent_config: Callable[..., AgentConfig]
     ) -> None:

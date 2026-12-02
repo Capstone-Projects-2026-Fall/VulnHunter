@@ -1,1 +1,3 @@
+anthropic
+claude-agent-sdk
 PyQt5>=5.15,<6
