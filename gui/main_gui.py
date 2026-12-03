@@ -1631,6 +1631,29 @@ class ScanProgressDialog(FloatingCard):
 
     def set_phrase(self, text):
         self.phrase_label.setText(text)
+        self._refit()
+
+    def _refit(self):
+        """Grow (never shrink) the popup to fit its wrapped text, staying centred.
+
+        The phrase and the live detail wrap to more lines than the card was
+        shown with; without this the layout squeezes them and the text is
+        clipped or overlaps the line below it. Only resizes when the content
+        actually needs more room, so the popup does not jump on every line.
+        """
+        # A wrapped QLabel's sizeHint can be a couple of pixels short of
+        # heightForWidth() (Windows font metrics: 95 vs 97 in the failing
+        # test), so the layout would squeeze the label below the height its
+        # text needs. Enforce heightForWidth as a minimum, so the dialog's
+        # sizeHint includes the full wrapped height.
+        for label in (self.phrase_label, self.detail):
+            if label.isVisible() and label.width() > 0:
+                needed = label.heightForWidth(label.width())
+                if needed > label.minimumHeight():
+                    label.setMinimumHeight(needed)
+        if self.sizeHint().height() > self.height():
+            self.adjustSize()
+            self.place()
 
     def set_live(self, confirm_cancel):
         """A real scan: say so, show its latest activity, and confirm before stopping it."""
@@ -1638,9 +1661,11 @@ class ScanProgressDialog(FloatingCard):
         self.cancel_btn.setText("Stop scan")
         self.confirm_cancel = confirm_cancel
         self.detail.show()
+        self._refit()
 
     def set_detail(self, text):
         self.detail.setText(text if len(text) <= 90 else text[:87] + "...")
+        self._refit()
 
     def finish(self):
         """Close because the scan finished (not because the user cancelled)."""

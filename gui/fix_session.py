@@ -309,6 +309,7 @@ class PermissionCard(QFrame):
         view = QPlainTextEdit(details)
         view.setReadOnly(True)
         view.setMaximumHeight(160)
+        view.setLineWrapMode(QPlainTextEdit.WidgetWidth)  # long tool input wraps, never widens the card
         view.setStyleSheet("font-family: Consolas, 'Courier New', monospace;")
         box.addWidget(view)
         row = QHBoxLayout()
@@ -342,6 +343,9 @@ class FixSession(QDialog):
         self.setWindowTitle(f"Fix {finding_id}")
         self.setWindowModality(Qt.NonModal)
         self.resize(980, 760)
+        # Long log lines wrap inside the window instead of stretching it:
+        # cap the width so no single line can ever widen the window.
+        self.setMaximumWidth(1200)
         self.repo, self.results_dir, self.finding_id = str(repo), str(results_dir), finding_id
         self.provider, self.connection, self.worker = provider, dict(connection), str(worker)
         self.process = None
@@ -361,6 +365,7 @@ class FixSession(QDialog):
         self.status.setObjectName("muted")
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
+        self.log.setLineWrapMode(QPlainTextEdit.WidgetWidth)  # long lines wrap, never widen the window
         self.log.setStyleSheet("font-family: Consolas, 'Courier New', monospace; font-size: 14px;")
 
         self.card_host = QWidget()

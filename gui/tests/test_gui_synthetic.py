@@ -1267,6 +1267,49 @@ def test_cancelling_removes_the_dim_overlay(qapp):
     window.close()
 
 
+def test_scan_popup_is_modal_and_blocks_the_window(qapp):
+    """The radar popup is modal again: it blocks the app during a scan, and
+    the dim overlay behind it is back. The popup itself is kept, with its
+    Stop button, and its text still wraps (see the wrapping test below)."""
+    window = MainWindow(QSettings())
+    window.resize(1360, 900)
+    window.show()
+    qapp.processEvents()
+    window.new_scan()
+    page = window.scan_page
+    page.start_scan()
+    page.timer.stop()
+    qapp.processEvents()
+    popup = page.progress
+    assert popup is not None and popup.isVisible()
+    assert popup.isModal() and popup.windowModality() == Qt.WindowModal
+    assert page._dim is not None
+    assert not page._dim.testAttribute(Qt.WA_TransparentForMouseEvents)
+    page.reset()
+    assert page.progress is None and page._dim is None
+    window.close()
+
+
+def test_scan_popup_text_wraps_instead_of_clipping(qapp):
+    """A long phrase and a long live log line must wrap and fit: the popup
+    wants more room than the 410px card it was shown with, and once it has
+    it no label is squeezed below the height its wrapped text needs."""
+    popup = gui.ScanProgressDialog(None)
+    popup.set_live(lambda: True)
+    popup.show()
+    qapp.processEvents()
+    popup.set_phrase("Almost there. Counting what's left, sorting by severity, and ruling out every false alarm one by one...")
+    popup.set_detail("[agent] Read app/routes/contributions.js and then wrote a very long log line about the sweep that keeps going and going")
+    qapp.processEvents()
+    assert popup.sizeHint().height() > 410
+    popup.resize(520, popup.sizeHint().height())
+    qapp.processEvents()
+    assert popup.phrase_label.height() >= popup.phrase_label.heightForWidth(popup.phrase_label.width())
+    assert popup.detail.height() >= popup.detail.heightForWidth(popup.detail.width())
+    assert not popup.phrase_label.geometry().intersects(popup.note.geometry())
+    assert not popup.detail.geometry().intersects(popup.cancel_btn.geometry())
+
+
 def test_severity_panel_text_is_one_size():
     for name in ("severityHeading", "severityHeadline", "severityDetail"):
         assert f"QLabel#{name} {{ font-size: 16px" in gui.STYLE
