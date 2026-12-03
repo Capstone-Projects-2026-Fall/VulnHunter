@@ -556,10 +556,68 @@ def test_accept_fix_on_a_live_finding(qapp, fake_claude, target, tmp_path, monke
     assert "needs the repo on GitHub" in page.panel.action_note.text() and not opened
 
     monkeypatch.setattr(gui, "scan_metadata", lambda repo: ("main [abc1234]", "https://github.com/me/toy-app"))
+    # Fix always runs on Claude Opus, whatever model scanned the repo: the
+    # /vulnhunter-fix skill's Step 0 gate stops any non-Opus model. Claude
+    # was verified earlier this session, so it stays available even while
+    # DeepSeek is the connected scan provider. (Set the key through the form:
+    # get_settings refreshes the current provider from the form.)
+    window.connector_page.api_key.setText(KEY)
+    window.connector_page.verified_providers.add("claude")
     page.panel.accept_btn.click()
-    assert opened == [(str(target), page._results_dir, "VULN-001", "deepseek")]
+    assert opened == [(str(target), page._results_dir, "VULN-001", "claude")]
     assert "Fix session running" in page.panel.action_note.text()
     assert finding.status == "Open"  # nothing is claimed until Verify says so
+
+
+def test_accept_fix_needs_claude_connected(qapp, fake_claude, target, tmp_path, monkeypatch):
+    """Accept fix on a DeepSeek scan with no Claude key verified: no session
+    opens, and the user is told to connect Claude first, before the Yes dialog."""
+    import gui.main_gui as gui
+    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
+    window.new_scan()
+    page = window.scan_page
+    page.repo.setText(str(target))
+    page.model_box.setCurrentText("DeepSeek")
+    page.demo.setChecked(False)
+    page.start_scan()
+    deadline = time.monotonic() + 20
+    while page._live is not None and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    finding = next(f for f in page._rows if f.id == "VULN-001")
+    page._expand(page._rows.index(finding))
+    opened = []
+
+    class FakeSession:
+        def __init__(self, parent, repo, results, finding_id, provider, connection):
+            opened.append(provider)
+            self.line, self.selected, self.ended = FakeSignal(), FakeSignal(), FakeSignal()
+
+        def is_running(self):
+            return True
+
+        def start(self):
+            return ""
+
+        def show(self):
+            pass
+
+    class FakeSignal:
+        def connect(self, slot):
+            pass
+
+    monkeypatch.setattr(gui, "FixSession", FakeSession)
+    monkeypatch.setattr(gui, "fix_prerequisites", lambda: "")
+    monkeypatch.setattr(gui, "scan_metadata", lambda repo: ("main [abc1234]", "https://github.com/me/toy-app"))
+    monkeypatch.setattr(gui.QMessageBox, "question", lambda *a, **k: gui.QMessageBox.Yes)
+    monkeypatch.setattr(gui.QMessageBox, "warning", lambda *a, **k: None)
+
+    assert window.connector_page.get_verified_settings("claude") == {}
+    page.panel.accept_btn.click()
+    assert not opened  # no Fix session, and no Yes dialog was shown
+    assert "Connect Claude" in page.panel.action_note.text()
 
 
 def pump(qapp, done, timeout=15):

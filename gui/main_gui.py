@@ -2067,6 +2067,7 @@ class ScanPage(QWidget):
         self._shown_record = None  # the record open from history, if any
         self.state_loader = None  # fn(repo, findings): marks findings disputed in earlier sessions
         self.settings_source = None  # fn(provider): {api_key, model_id, base_url} connected in the app, or {}
+        self.fix_connection_source = None  # fn(): verified Claude settings for Fix, or {}
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._next_line)
         self.phrase_timer = QTimer(self)
@@ -2557,6 +2558,16 @@ class ScanPage(QWidget):
     def _connection_for(self, provider):
         return self.settings_source(provider) if self.settings_source is not None else {}
 
+    def _fix_connection(self):
+        """Verified Claude settings for Fix, or {}.
+
+        Fix always runs on Claude Opus, whatever model scanned the repo: the
+        /vulnhunter-fix skill's Step 0 gate stops any non-Opus model. This
+        reads the Claude key verified this session, even while DeepSeek is
+        the connected scan provider.
+        """
+        return self.fix_connection_source() if self.fix_connection_source is not None else {}
+
     def _start_live(self):
         target = self.repo.text().strip()
         self.banner.hide()
@@ -2875,16 +2886,27 @@ class ScanPage(QWidget):
         if missing:
             self.panel.show_note(missing)
             return
+        conn = self._fix_connection()
+        if not conn.get("api_key"):
+            # Checked before the Yes dialog, not as a silent note after it:
+            # Fix runs on Claude Opus whatever model scanned the repo, and
+            # a DeepSeek scan leaves no Claude key connected for it.
+            self.panel.show_note("Fix runs on Claude Opus. Connect Claude in the API settings first, "
+                                 "then try Accept fix again.")
+            QMessageBox.warning(self, "Connect Claude to fix",
+                                "Fix runs on Claude Opus, whatever model scanned this repo. "
+                                "Connect Claude in the API settings first, then try Accept fix again.")
+            return
         if QMessageBox.question(
                 self, "Fix with /vulnhunter-fix",
                 f"This runs /vulnhunter-fix in {repo}.\n\nIt asks you questions in a Fix session window, "
                 "writes tests, changes code, runs commands (all shown in the log) and opens a pull request. "
                 "When it asks which findings to fix, every finding you check is fixed together in one pull "
-                "request.\n\nOnly do this for code you trust. Continue?",
+                "request.\n\nFix runs on Claude Opus, whatever model scanned the repo.\n\n"
+                "Only do this for code you trust. Continue?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        provider = provider_for_label(self._live_model)
-        session = FixSession(self.window(), repo, results, finding.id, provider, self._connection_for(provider))
+        session = FixSession(self.window(), repo, results, finding.id, "claude", conn)
         ctx = self._fix_context(finding)
         session.selected.connect(lambda ids, c=ctx: self._on_fix_selected(c, ids))
         session.ended.connect(lambda pr, ids, c=ctx: self._on_fix_ended(c, pr, ids))
@@ -3183,6 +3205,7 @@ class MainWindow(QMainWindow):
         self.scan_page.state_loader = lambda repo, findings: apply_disputes(self.app_settings, repo, findings)
         self.scan_page.settings_source = self._connected_settings
         self.scan_page.settings_provider = self.connector_page.get_settings
+        self.scan_page.fix_connection_source = self._verified_claude_settings
         self.scan_page.refresh_recent_repos(load_recent_repos(self.app_settings))
 
         def _record_recent_repo(repo):
@@ -3262,6 +3285,15 @@ class MainWindow(QMainWindow):
         if self.connected_provider and self.connected_provider[0] == provider:
             return self.connector_page.get_settings(provider)
         return {}
+
+    def _verified_claude_settings(self):
+        """Claude settings verified this session, for Fix.
+
+        Fix always runs on Claude Opus, so it must not depend on Claude
+        being the currently connected provider: the user may have connected
+        DeepSeek to scan, and switching providers keeps both keys in memory.
+        """
+        return self.connector_page.get_verified_settings("claude")
 
     def on_llm_disconnected(self):
         self.connected_provider = None

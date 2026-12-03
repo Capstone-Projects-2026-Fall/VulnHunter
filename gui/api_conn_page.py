@@ -91,6 +91,10 @@ class ApiConnectorPage(QWidget):
                          for k, p in PROVIDERS.items()}
         self._current = "claude"
         self.connected_provider = None
+        # Providers whose key was verified this session. Switching providers
+        # keeps the other provider's key in memory (see settings), so Fix can
+        # use Claude even while DeepSeek is the connected scan provider.
+        self.verified_providers = set()
         self._worker = None
         self._busy = False  # True while a connection check is running
 
@@ -259,12 +263,14 @@ class ApiConnectorPage(QWidget):
         # The provider that was actually checked, which may differ from the one selected now.
         verified = self._worker.provider if self._worker is not None else self._current
         if ok:
+            self.verified_providers.add(verified)
             self.connected_provider = verified
             self._refresh_state()
             if verified == self._current:
                 self.status.setText(self.status.text() + f"   ({message})")
             self.connected.emit(verified, PROVIDERS[verified]["label"])
         else:
+            self.verified_providers.discard(verified)
             self._refresh_state()
             prefix = "" if verified == self._current else f" to {PROVIDERS[verified]['label']}"
             self._say(f"Could not connect{prefix}: {message}", RED)
@@ -273,6 +279,7 @@ class ApiConnectorPage(QWidget):
     def disconnect_clicked(self):
         self.settings[self._current]["api_key"] = ""
         self.api_key.clear()
+        self.verified_providers.discard(self._current)
         if self.connected_provider == self._current:
             self.connected_provider = None
             self.disconnected.emit()
@@ -290,3 +297,15 @@ class ApiConnectorPage(QWidget):
         if provider == self._current:
             self.settings[provider] = self._form_values()
         return dict(self.settings.get(provider, {}))
+
+    def get_verified_settings(self, provider):
+        """Settings for a provider whose key was verified this session, or {}.
+
+        Unlike get_settings, this does not hand out a key that was only typed
+        and never verified, and it works even when another provider is the
+        currently connected one: switching providers keeps both keys in
+        memory, so Fix can use Claude while DeepSeek stays connected.
+        """
+        if provider in self.verified_providers:
+            return self.get_settings(provider)
+        return {}

@@ -207,6 +207,27 @@ def test_on_connect_done_with_no_worker_does_not_crash(app):
     assert page.connected_provider == "claude"
 
 
+def test_verified_settings_survive_switching_providers(app, fake_llm):
+    """A verified key stays usable after switching providers: Fix runs on
+    Claude Opus even while DeepSeek is the connected scan provider, and
+    disconnecting a provider forgets its key."""
+    page = ApiConnectorPage()
+    _fill(page, "claude", "k-claude", "")
+    page._on_connect_done(True, "Model: claude-opus-5-5")
+    assert page.get_verified_settings("claude")["api_key"] == "k-claude"
+    assert page.get_verified_settings("deepseek") == {}  # never verified
+
+    _fill(page, "deepseek", "k-deepseek", fake_llm.url)
+    page._on_connect_done(True, "Model: deepseek-v4-pro")
+    assert page.get_verified_settings("claude")["api_key"] == "k-claude"
+    assert page.get_verified_settings("deepseek")["api_key"] == "k-deepseek"
+
+    _fill(page, "claude", "k-claude", "")
+    page.disconnect_clicked()
+    assert page.get_verified_settings("claude") == {}
+    assert page.get_verified_settings("deepseek")["api_key"] == "k-deepseek"
+
+
 def test_gemini_is_not_offered(app):
     """Gemini must not be offered by the connector or accepted for live scans."""
     from gui.api_conn_page import PROVIDERS
