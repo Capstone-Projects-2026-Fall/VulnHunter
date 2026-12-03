@@ -2533,9 +2533,12 @@ class ScanPage(QWidget):
         self.progress.cancelled.connect(self._cancel_scan)
         self.progress.set_phase(self._phase)
         self.progress.set_phrase(self.phrases.next(self._phase))
-        window = self.window()
-        if window is not self:
-            self._dim = DimOverlay(window)
+        # No dim overlay: it covered the whole main window, and its click
+        # pass-through (WA_TransparentForMouseEvents) did not work on
+        # Windows in practice, so the app stayed unusable during a scan
+        # even though the popup itself is non-modal. With no overlay there
+        # is nothing between the mouse and the main window; the popup,
+        # its Stop button, and the inline scan bar are all kept.
         self.progress.show()
 
     def _remove_dim(self):

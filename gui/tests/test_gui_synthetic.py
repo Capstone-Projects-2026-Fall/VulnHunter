@@ -1229,7 +1229,7 @@ def test_scanning_popup_has_no_title_and_no_sliding_bar(qapp):
     page.reset()
 
 
-def test_scanning_screen_is_centred_and_dims_the_window(qapp):
+def test_scanning_screen_is_centred_and_leaves_the_window_clickable(qapp):
     window = MainWindow(QSettings())
     window.resize(1360, 900)
     window.show()
@@ -1245,7 +1245,9 @@ def test_scanning_screen_is_centred_and_dims_the_window(qapp):
     assert abs(box.center().x() - win.center().x()) <= 3
     assert abs(box.center().y() - win.center().y()) <= 3
     assert page.progress.width() >= 520 and page.progress.spinner.width() >= 160
-    assert page._dim is not None and page._dim.geometry() == window.rect()
+    # No overlay covers the window while scanning: nothing sits between
+    # the mouse and the main window (see _open_progress).
+    assert page._dim is None
 
     for _ in range(len(page._run_output) + 1):
         page._next_line()
@@ -1255,21 +1257,26 @@ def test_scanning_screen_is_centred_and_dims_the_window(qapp):
     window.close()
 
 
-def test_cancelling_removes_the_dim_overlay(qapp):
+def test_cancelling_closes_the_scan_popup(qapp):
     window = MainWindow()
     window.show()
     window.new_scan()
     page = window.scan_page
     page.start_scan()
-    assert page._dim is not None
+    assert page.progress is not None and page.progress.isVisible()
+    assert page._dim is None  # no overlay is created while scanning
     page.progress.cancel_btn.click()
+    assert page.progress is None
     assert page._dim is None
     window.close()
 
 
 def test_scan_popup_is_non_modal_and_the_window_stays_usable(qapp):
-    """The radar popup must not block the app during a scan: it is non-modal
-    and the dim behind it lets clicks through. The popup itself is kept."""
+    """The radar popup must not block the app during a scan: it is non-modal,
+    there is no overlay covering the window, and a real click on the main
+    window behind it actually works. The popup itself is kept."""
+    from PyQt5.QtTest import QTest
+
     window = MainWindow(QSettings())
     window.resize(1360, 900)
     window.show()
@@ -1282,8 +1289,13 @@ def test_scan_popup_is_non_modal_and_the_window_stays_usable(qapp):
     popup = page.progress
     assert popup is not None and popup.isVisible()
     assert not popup.isModal() and popup.windowModality() == Qt.NonModal
-    assert page._dim is not None  # the dim is kept, it just stops swallowing clicks
-    assert page._dim.testAttribute(Qt.WA_TransparentForMouseEvents)
+    assert page._dim is None  # no overlay: nothing sits between the mouse and the window
+    # A real click, not just an attribute check: the back button behind the
+    # popup leaves the scan page, while the popup stays up.
+    QTest.mouseClick(page.breadcrumb.back_btn, Qt.LeftButton)
+    qapp.processEvents()
+    assert window.stack.currentIndex() == MainWindow.FINDINGS
+    assert popup.isVisible()
     page.reset()
     assert page.progress is None and page._dim is None
     window.close()
