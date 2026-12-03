@@ -6,6 +6,7 @@ options, tools that are not auto-allowed ask Allow / Deny, and when the skill st
 the reply box opens. The window never holds the API key: it is only in the worker's environment.
 """
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -30,6 +31,48 @@ VULN_ID_RE = re.compile(r"VULN-[A-Z0-9]+(?:-[A-Z0-9]+)*")
 SCOPE_HINT = "Every finding you check is fixed together in one pull request."
 OTHER = "Other…"
 STOP_GRACE_MS = 3000
+
+
+def _bundled_cli():
+    """The native Claude CLI bundled with claude-agent-sdk, or None."""
+    try:
+        import claude_agent_sdk
+    except ImportError:
+        return None
+    bundled = Path(claude_agent_sdk.__file__).resolve().parent / "_bundled"
+    for name in ("claude.exe", "claude"):
+        candidate = bundled / name
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def resolve_sdk_cli(path=None):
+    """Path to a native Claude CLI the Agent SDK can run, or "".
+
+    The SDK refuses .bat/.cmd files on Windows (BatBadBut), so an npm
+    claude.CMD must never be passed as cli_path: with "" the worker sends
+    cli_path=None and the SDK discovers its bundled native exe itself.
+    Prefers the SDK bundled exe, then claude.exe on PATH, then the native
+    install folders. A plain `claude` binary (Linux/macOS) is kept as is.
+    """
+    bundled = _bundled_cli()
+    if bundled:
+        return bundled
+    for name in ("claude.exe", "claude"):
+        found = find_program(name, path)
+        if found and not found.lower().endswith((".cmd", ".bat")):
+            return found
+    if os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA", "")
+        if local:
+            candidate = Path(local) / "Programs" / "Claude" / "claude.exe"
+            if candidate.is_file():
+                return str(candidate)
+    candidate = Path("~/.claude/local/claude.exe").expanduser()
+    if candidate.is_file():
+        return str(candidate)
+    return ""
 
 
 def fix_prerequisites():
@@ -376,7 +419,7 @@ class FixSession(QDialog):
                           self.connection.get("base_url", ""), self.results_dir)
         except ValueError as e:
             return str(e)
-        claude = find_program("claude", env.get("PATH"))
+        claude = resolve_sdk_cli(env.get("PATH"))
         model = self.connection.get("model_id", "") if self.provider == "claude" else "opus"
         config = {"repo": self.repo, "prompt": build_fix_prompt(self.results_dir, self.finding_id),
                   "model": model or "opus", "cli": claude or ""}

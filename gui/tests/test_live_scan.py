@@ -101,7 +101,8 @@ def run_live_scan(qapp, tmp_path, target, monkeypatch):
     """A main window with a finished live scan of target (fake claude), on the Scan page."""
     import gui.main_gui as gui
     monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
-    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
     window.new_scan()
     page = window.scan_page
     page.repo.setText(str(target))
@@ -177,7 +178,12 @@ def test_deepseek_env_falls_back_to_shell_key_and_needs_one():
 
 def test_claude_env_drops_deepseek_routing():
     env = scan_runner.build_env("claude", KEY, base_env={"ANTHROPIC_BASE_URL": "x", "ANTHROPIC_AUTH_TOKEN": "y"})
-    assert env == {"ANTHROPIC_API_KEY": KEY}
+    expected = {"ANTHROPIC_API_KEY": KEY}
+    if os.name == "nt":
+        # Windows only: the sandbox is unavailable in this app, so the CLI must
+        # not fail when it cannot start one (Batch 5 fix).
+        expected["VULNHUNT_SANDBOX_FAIL_IF_UNAVAILABLE"] = "false"
+    assert env == expected
     with pytest.raises(ValueError):
         scan_runner.build_env("gemini", KEY, base_env={})
 
@@ -187,9 +193,9 @@ def test_model_and_base_url_from_the_api_screen():
     assert (env["ANTHROPIC_DEFAULT_OPUS_MODEL"], env["ANTHROPIC_BASE_URL"]) == ("deepseek-x", "https://gw/anthropic")
     env = scan_runner.build_env("claude", KEY, base_env={}, base_url="https://proxy")
     assert env["ANTHROPIC_BASE_URL"] == "https://proxy"
-    argv = scan_runner.build_command("P", "claude-opus-5-5")
+    argv = scan_runner.build_command("claude-opus-5-5")
     assert argv[argv.index("--model") + 1] == "claude-opus-5-5"
-    assert scan_runner.build_command("P", "")[4] == "opus"
+    assert scan_runner.build_command("")[3] == "opus"
 
 
 def test_verify_prompt_and_verdicts(tmp_path):
@@ -202,7 +208,7 @@ def test_verify_prompt_and_verdicts(tmp_path):
     (out / "verify_disposition.json").write_text(json.dumps({"dispositions": [
         {"finding_id": "VULN-001", "verdict": "NOT_FIXED", "rationale": "still concatenated"}]}))
     assert scan_runner.read_verdicts(out) == {"VULN-001": ("NOT_FIXED", "still concatenated")}
-    argv = scan_runner.build_command("P", "opus", scan_runner.VERIFY_TOOLS)
+    argv = scan_runner.build_command("opus", scan_runner.VERIFY_TOOLS)
     assert "Edit" in argv[argv.index("--allowedTools") + 1] and "Bash" in argv[argv.index("--disallowedTools") + 1]
 
 
@@ -268,8 +274,9 @@ def test_answer_values():
 
 
 def test_command_is_read_only_and_never_holds_the_key():
-    argv = scan_runner.build_command("PROMPT")
-    assert argv[:3] == ["claude", "-p", "PROMPT"]
+    argv = scan_runner.build_command()
+    assert argv[:2] == ["claude", "-p"]
+    assert argv.count("-p") == 1  # the prompt goes on stdin, never in argv
     tools = argv[argv.index("--allowedTools") + 1].split(",")
     assert "Bash" not in tools
     assert "Bash" in argv[argv.index("--disallowedTools") + 1].split(",")
@@ -332,7 +339,7 @@ def test_events_become_log_lines_and_phases(tmp_path):
     lines, paths = describe_event({"type": "assistant", "message": {"content": [
         {"type": "text", "text": "Looking around."},
         {"type": "tool_use", "name": "Read", "input": {"file_path": str(tmp_path / "src" / "app.py")}}]}}, tmp_path)
-    assert lines == ["Looking around.", "Read src/app.py"]
+    assert lines == ["Looking around.", f"Read src{os.sep}app.py"]
     lines, _ = describe_event({"type": "user", "message": {"content": [
         {"type": "tool_result", "is_error": True, "content": "Permission denied\nmore"}]}}, tmp_path)
     assert lines == ["  ! Permission denied"]
@@ -435,7 +442,11 @@ def test_live_scan_stop(qapp, fake_claude, target, monkeypatch):
 def test_scan_page_runs_a_live_scan(qapp, fake_claude, target, tmp_path, monkeypatch):
     import gui.main_gui as gui
     monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
-    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    # History lives in history.json, not in the settings file, so this test
+    # uses a throwaway history file: the real one is shared with other runs.
+    history_path = str(tmp_path / "history.json")
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                            history_path=history_path)
     window.new_scan()
     page = window.scan_page
     records = []
@@ -456,12 +467,14 @@ def test_scan_page_runs_a_live_scan(qapp, fake_claude, target, tmp_path, monkeyp
     assert page.progress is None and page.scan_btn.isEnabled()
     assert page.repo_chart_card.isHidden()
     # Saved for the next session, with its findings' report details.
-    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=history_path)
     saved = again.history[0]
     assert (saved.repo, saved.mode, saved.results_dir) == (record.repo, "Live", record.results_dir)
     assert saved.findings[0].details["entry_point"] == "GET /search"
     again.delete_scan(0)
-    third = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    third = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=history_path)
     assert not any(r.results_dir for r in third.history)
 
 
@@ -470,7 +483,8 @@ def test_verify_button_on_a_live_finding(qapp, fake_claude, target, tmp_path, mo
     import gui.main_gui as gui
     monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
     monkeypatch.setenv("FAKE_VERDICT", verdict)
-    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
     window.new_scan()
     page = window.scan_page
     page.repo.setText(str(target))
@@ -492,14 +506,16 @@ def test_verify_button_on_a_live_finding(qapp, fake_claude, target, tmp_path, mo
         time.sleep(0.01)
     assert finding.status == status
     assert f"Verify: {verdict}. fake rationale" == page.panel.action_note.text()
-    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
     assert next(f for f in again.history[0].findings if f.id == "VULN-001").status == status
 
 
 def test_accept_fix_on_a_live_finding(qapp, fake_claude, target, tmp_path, monkeypatch):
     import gui.main_gui as gui
     monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
-    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
     window.new_scan()
     page = window.scan_page
     page.repo.setText(str(target))
@@ -540,10 +556,68 @@ def test_accept_fix_on_a_live_finding(qapp, fake_claude, target, tmp_path, monke
     assert "needs the repo on GitHub" in page.panel.action_note.text() and not opened
 
     monkeypatch.setattr(gui, "scan_metadata", lambda repo: ("main [abc1234]", "https://github.com/me/toy-app"))
+    # Fix always runs on Claude Opus, whatever model scanned the repo: the
+    # /vulnhunter-fix skill's Step 0 gate stops any non-Opus model. Claude
+    # was verified earlier this session, so it stays available even while
+    # DeepSeek is the connected scan provider. (Set the key through the form:
+    # get_settings refreshes the current provider from the form.)
+    window.connector_page.api_key.setText(KEY)
+    window.connector_page.verified_providers.add("claude")
     page.panel.accept_btn.click()
-    assert opened == [(str(target), page._results_dir, "VULN-001", "deepseek")]
+    assert opened == [(str(target), page._results_dir, "VULN-001", "claude")]
     assert "Fix session running" in page.panel.action_note.text()
     assert finding.status == "Open"  # nothing is claimed until Verify says so
+
+
+def test_accept_fix_needs_claude_connected(qapp, fake_claude, target, tmp_path, monkeypatch):
+    """Accept fix on a DeepSeek scan with no Claude key verified: no session
+    opens, and the user is told to connect Claude first, before the Yes dialog."""
+    import gui.main_gui as gui
+    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
+    window.new_scan()
+    page = window.scan_page
+    page.repo.setText(str(target))
+    page.model_box.setCurrentText("DeepSeek")
+    page.demo.setChecked(False)
+    page.start_scan()
+    deadline = time.monotonic() + 20
+    while page._live is not None and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    finding = next(f for f in page._rows if f.id == "VULN-001")
+    page._expand(page._rows.index(finding))
+    opened = []
+
+    class FakeSession:
+        def __init__(self, parent, repo, results, finding_id, provider, connection):
+            opened.append(provider)
+            self.line, self.selected, self.ended = FakeSignal(), FakeSignal(), FakeSignal()
+
+        def is_running(self):
+            return True
+
+        def start(self):
+            return ""
+
+        def show(self):
+            pass
+
+    class FakeSignal:
+        def connect(self, slot):
+            pass
+
+    monkeypatch.setattr(gui, "FixSession", FakeSession)
+    monkeypatch.setattr(gui, "fix_prerequisites", lambda: "")
+    monkeypatch.setattr(gui, "scan_metadata", lambda repo: ("main [abc1234]", "https://github.com/me/toy-app"))
+    monkeypatch.setattr(gui.QMessageBox, "question", lambda *a, **k: gui.QMessageBox.Yes)
+    monkeypatch.setattr(gui.QMessageBox, "warning", lambda *a, **k: None)
+
+    assert window.connector_page.get_verified_settings("claude") == {}
+    page.panel.accept_btn.click()
+    assert not opened  # no Fix session, and no Yes dialog was shown
+    assert "Connect Claude" in page.panel.action_note.text()
 
 
 def pump(qapp, done, timeout=15):
@@ -594,6 +668,31 @@ def test_fix_session_window(qapp, target, monkeypatch):
     assert session.stop_btn.text() == "Close" and not any(KEY in line for line in lines)
 
 
+def test_fix_session_never_passes_a_cmd_shim_to_the_sdk(tmp_path, monkeypatch):
+    """Windows npm install: only claude.CMD is on PATH, and the Agent SDK refuses .cmd/.bat
+    (BatBadBut). The Fix session must pass "" (so the SDK discovers its bundled native exe)
+    or a real .exe, never the .cmd shim."""
+    import gui.fix_session as fix_session
+    from gui.fix_session import resolve_sdk_cli
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "claude.cmd").write_text("@echo off\n")
+    monkeypatch.setattr(fix_session, "_bundled_cli", lambda: None)
+    assert resolve_sdk_cli(path=str(bin_dir)) == ""
+
+    # A bundled native exe is preferred when one exists.
+    monkeypatch.setattr(fix_session, "_bundled_cli", lambda: str(bin_dir / "claude.exe"))
+    assert resolve_sdk_cli(path=str(bin_dir)).endswith("claude.exe")
+
+    # A plain claude binary (Linux/macOS) is still passed through.
+    monkeypatch.setattr(fix_session, "_bundled_cli", lambda: None)
+    script = bin_dir / "claude"
+    script.write_text("#!/bin/sh\nexit 0\n")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    assert resolve_sdk_cli(path=str(bin_dir)) == str(script)
+
+
 def statuses(by_id, *ids):
     return [by_id[i].status for i in ids]
 
@@ -642,7 +741,8 @@ def test_fix_lifecycle(qapp, fake_claude, fake_gh, target, tmp_path, monkeypatch
     assert page.panel.action_note.text() == "Verify: FIXED. fake rationale"
     assert page.pr_banner.isHidden()
 
-    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
     saved = {f.id: f for f in again.history[0].findings}
     assert saved["VULN-002"].status == "Verified" and saved["VULN-002"].details["pr_number"] == 7
 
@@ -655,7 +755,8 @@ def test_fix_session_without_a_pull_request_restores_status(qapp, fake_claude, t
     ctx = page._fix_context(by_id["VULN-001"])
     page._on_fix_selected(ctx, ["VULN-002"])
     assert by_id["VULN-002"].status == "Fixing"
-    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
     assert {f.id: f for f in again.history[0].findings}["VULN-002"].status == "Open"  # stale Fixing is not kept
     page._on_fix_ended(ctx, "", [])
     assert statuses(by_id, "VULN-001", "VULN-002") == before
@@ -765,7 +866,8 @@ def test_clean_fix_files(qapp, fake_claude, target, tmp_path, monkeypatch):
 
 def test_connected_settings_are_used_for_that_provider_only(qapp, tmp_path):
     import gui.main_gui as gui
-    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
     window.connector_page.settings["deepseek"]["api_key"] = KEY
     window.connector_page.connected.emit("deepseek", "DeepSeek")
     page = window.scan_page
@@ -776,3 +878,32 @@ def test_connected_settings_are_used_for_that_provider_only(qapp, tmp_path):
     assert page._connection_for("claude") == {}
     window.connector_page.disconnected.emit()
     assert page._connection_for("deepseek") == {}
+
+
+def test_live_scan_shows_inline_status_and_timer(qapp, fake_claude, target, tmp_path, monkeypatch):
+    """The Scan page shows the live-scan stage and elapsed time inline while a
+    scan runs, and the total time stays readable when it finishes."""
+    import gui.main_gui as gui
+    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
+    window = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                           history_path=str(tmp_path / "history.json"))
+    window.new_scan()
+    page = window.scan_page
+    records = []
+    page.finished.connect(records.append)
+    assert not page._live_status.isVisibleTo(page)
+    page.repo.setText(str(target))
+    page.model_box.setCurrentText("DeepSeek")
+    page.demo.setChecked(False)
+    page.start_scan()
+    assert page._live_status.isVisibleTo(page)
+    assert page._live_stage_label.text() == "Cloning..."
+    assert page._live_timer.isActive()
+    deadline = time.monotonic() + 20
+    while not records and page._live is not None and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert records, page.output.toPlainText()
+    assert page._live_stage_label.text() == "Done"
+    assert not page._live_timer.isActive()
+    assert page._live_status.isVisibleTo(page)  # total time stays readable

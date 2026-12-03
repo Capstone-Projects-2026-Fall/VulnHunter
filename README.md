@@ -56,8 +56,125 @@ Run `gui\build_exe.cmd` (or `gui/build_exe.sh`). The result is `dist/VulnHunterG
 ### Known limits
 - The `.exe` build does not include the fix session yet (run from source to fix findings).
 - The Reports page and the burndown charts still use sample data.
-- `/vulnhunter-fix` checks that the installed skills match upstream `capitalone/vulnhunter`; installs from this fork fail that check. Reply *continue anyway* in the Fix session, or install the skills from an upstream clone.
+- `/vulnhunter-fix` checks that the installed skills match the upstream repo; installs from this fork fail that check. Reply *continue anyway* in the Fix session, or install the skills from an upstream clone.
 - The skills are tuned for Claude Opus; DeepSeek works, with best-effort fix quality.
+## Windows test setup
+
+Tested on Windows on Dec 1, 2026, from VS Code with PowerShell. Follow the steps in order.
+
+Prerequisites: Windows, Python, Git, VS Code, PowerShell.
+
+### Step 1. Get the code
+Use a fresh clone, so you do not mix old files with the new branch.
+
+```powershell
+git clone https://github.com/Capstone-Projects-2026-Fall/VulnHunter.git VulnHunter-batch5
+cd VulnHunter-batch5
+git checkout rebase-conn-on-main
+git pull
+git log -1 --oneline
+```
+
+### Step 2. Set up the Python virtual environment
+Keep the virtual environment active for every install and run below. If the agent is installed while the virtual environment is not active, it goes to system Python instead, and the GUI fails later with `No module named httpx`.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r gui/requirements.txt
+pip install -r gui/requirements-dev.txt
+pip install -e vulnhunter-agent
+```
+
+If VS Code asks if you want to select the new environment, click Yes.
+
+### Step 3. Install Node.js and Claude Code
+The GUI live scan uses the Claude Code CLI and the `/vulnhunt` skill.
+
+```powershell
+node --version
+```
+
+If Node.js is not installed, install it, then restart VS Code so the new path is picked up.
+
+```powershell
+winget install OpenJS.NodeJS.LTS
+```
+
+Tested versions: Node.js 26.14.0, npm 11.21.3, Claude Code 2.1.334.
+
+If `npm --version` fails with `npm.ps1 cannot be loaded because running scripts is disabled`, run this once, then try again.
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force
+```
+
+Then install Claude Code and the skills.
+
+```powershell
+npm install -g @anthropic-ai/claude-code
+claude --version
+.\install.cmd
+Test-Path "$env:USERPROFILE\.claude\skills\vulnhunt\SKILL.md"
+```
+
+The last check should return `True`.
+
+### Step 4. Run the GUI tests
+With the virtual environment active, from the repo root:
+
+```powershell
+python -m pytest gui/tests -q
+```
+
+Expected on Windows at commit `0e812cc`: 186 passed, 2 skipped, 0 failed. The 2 skipped tests are POSIX only, and are expected on Windows. Test counts grow as new tests are added, so a later commit may show more than 186 passed.
+
+### Step 5. Connect an API key
+Run the GUI, with the virtual environment active:
+
+```powershell
+python gui/main_gui.py
+```
+
+Open the API Connector page. Pick DeepSeek, model `deepseek-v4-pro`, paste your DeepSeek API key, and click Connect. You should see a green Connected pill.
+
+The key is session only. It is not saved, so you must re-enter it after every restart. Never paste a key in chat.
+
+The other model in the dropdown is Claude Opus. It needs an Anthropic key. No top up amount is promised here, only pay what is needed for the test you are running.
+
+### Step 6. Run a live scan
+Click New Scan. Pick a repo from the recent repos list (the last 5 repos, newest first) or paste a repo URL. Uncheck **Demo**, press Scan, and confirm the cost warning.
+
+Cheap first test, to prove a live scan runs end to end:
+
+- Repo: https://github.com/TahaAnwar24/bipolar-stigma
+- Result on Dec 1, 2026: 0 findings, about $0.06 with DeepSeek.
+
+Then a vulnerable repo, to prove the scan finds things:
+
+- Repo: https://github.com/OWASP/NodeGoat
+- Result on Dec 1, 2026: 39 findings (1 High+, 9 High, 29 Medium), about $1.43 with DeepSeek.
+
+The scan log popup shows progress, and the scan page also shows the current stage and an elapsed timer inline. The GUI stays usable during a scan.
+
+### Step 7. Check history
+Live scans now save to `~/.vulnhunter_gui/history.json` and survive a restart. Result files are under `~/.vulnhunter_gui/scans/`. Close the GUI, reopen it, and your live scans should still be in Scan runs.
+
+## Troubleshooting
+
+- `No module named httpx` when a scan starts: the agent was installed outside the virtual environment. Close the GUI, activate `.venv`, and run `python -m pip install -e vulnhunter-agent` and `python -m pip install httpx`, then run the GUI again.
+- `npm` is not recognized: Node.js is not installed. Run `winget install OpenJS.NodeJS.LTS`, then restart VS Code.
+- `npm.ps1 cannot be loaded because running scripts is disabled`: run `Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force`, then try npm again.
+- `sandbox required but unavailable` on Windows: fixed in code in commit `0e812cc`. No manual environment variable is needed now. Pull the latest `rebase-conn-on-main` and try again.
+- API shows not connected after a restart: the key is session only. Re-enter it on the API Connector page.
+- `No module named pytest`: the dev requirements were not installed in the active virtual environment. With `.venv` active, run `pip install -r gui/requirements-dev.txt`.
+
+## Fix and Verify status
+
+- Fix runs the `/vulnhunter-fix` skill as an interactive session in the GUI. Answer its questions in the GUI cards, no terminal. It needs `claude` and `gh` on PATH. Run `gh auth login` first, then check with `gh auth status`.
+- Fix only does in-place pull requests, there is no local-only mode. Run Fix on a repo you can push to, not on a repo you cannot push to.
+- Verify runs `/vulnhunt-fix-verify` by finding ID, with no issue URL gate, so live scan findings can be verified.
+- Dispute is still mocked, and works on sample data only.
 
 The sections below describe the upstream VulnHunter tool.
 

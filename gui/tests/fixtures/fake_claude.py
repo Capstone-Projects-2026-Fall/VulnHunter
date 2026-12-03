@@ -17,7 +17,11 @@ def emit(event):
 
 
 args = sys.argv[1:]
-prompt = args[args.index("-p") + 1]
+# The prompt arrives on stdin, exactly as the real CLI gets it: `claude -p`
+# with no prompt argument reads stdin. (It used to be an argv item, but on
+# Windows cmd.exe cuts a .cmd argument off at its first newline, so the
+# multi-line prompt arrived truncated and the scan failed.)
+prompt = sys.stdin.read()
 mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
 print("⚠ claude.ai connectors are disabled because ANTHROPIC_API_KEY is set", file=sys.stderr, flush=True)
 emit({"type": "system", "subtype": "init", "model": "fake-model"})
