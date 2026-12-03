@@ -1485,6 +1485,10 @@ class DimOverlay(QWidget):
         self._window = window
         window.installEventFilter(self)
         self.setGeometry(window.rect())
+        # Dim only: clicks must pass through to the window underneath, so the
+        # app stays usable while the scanning popup is up. (The popup itself
+        # is non-modal; this overlay must not swallow input as well.)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.show()
         self.raise_()
 
@@ -1593,7 +1597,9 @@ class ScanProgressDialog(FloatingCard):
 
     def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowModality(Qt.WindowModal)
+        # Non-modal: the scan runs in the background and the rest of the app
+        # stays usable while it does. The popup is kept, with its Stop button.
+        self.setWindowModality(Qt.NonModal)
         self._quiet = False
         self.phase_index = 0
 
@@ -1631,6 +1637,19 @@ class ScanProgressDialog(FloatingCard):
 
     def set_phrase(self, text):
         self.phrase_label.setText(text)
+        self._refit()
+
+    def _refit(self):
+        """Grow (never shrink) the popup to fit its wrapped text, staying centred.
+
+        The phrase and the live detail wrap to more lines than the card was
+        shown with; without this the layout squeezes them and the text is
+        clipped or overlaps the line below it. Only resizes when the content
+        actually needs more room, so the popup does not jump on every line.
+        """
+        if self.sizeHint().height() > self.height():
+            self.adjustSize()
+            self.place()
 
     def set_live(self, confirm_cancel):
         """A real scan: say so, show its latest activity, and confirm before stopping it."""
@@ -1638,9 +1657,11 @@ class ScanProgressDialog(FloatingCard):
         self.cancel_btn.setText("Stop scan")
         self.confirm_cancel = confirm_cancel
         self.detail.show()
+        self._refit()
 
     def set_detail(self, text):
         self.detail.setText(text if len(text) <= 90 else text[:87] + "...")
+        self._refit()
 
     def finish(self):
         """Close because the scan finished (not because the user cancelled)."""

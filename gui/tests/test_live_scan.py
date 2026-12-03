@@ -668,6 +668,24 @@ def test_fix_session_window(qapp, target, monkeypatch):
     assert session.stop_btn.text() == "Close" and not any(KEY in line for line in lines)
 
 
+def test_fix_session_log_wraps_and_window_stays_bounded(qapp, tmp_path):
+    """Long log lines wrap inside the Fix window instead of stretching it."""
+    from PyQt5.QtWidgets import QPlainTextEdit
+
+    from gui.fix_session import FixSession
+    session = FixSession(None, str(tmp_path), str(tmp_path), "VULN-001", "deepseek", {"api_key": KEY})
+    session.show()
+    qapp.processEvents()
+    assert session.log.lineWrapMode() == QPlainTextEdit.WidgetWidth
+    assert session.maximumWidth() == 1200
+    session._log("C:\\Users\\tanze\\AppData\\Roaming\\npm\\claude.CMD " + "x" * 400
+                 + " end of a very long single log line")
+    qapp.processEvents()
+    assert session.width() <= 1200
+    assert session.log.horizontalScrollBar().maximum() == 0
+    session.close()
+
+
 def test_fix_session_never_passes_a_cmd_shim_to_the_sdk(tmp_path, monkeypatch):
     """Windows npm install: only claude.CMD is on PATH, and the Agent SDK refuses .cmd/.bat
     (BatBadBut). The Fix session must pass "" (so the SDK discovers its bundled native exe)
