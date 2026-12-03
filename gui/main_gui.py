@@ -1647,6 +1647,16 @@ class ScanProgressDialog(FloatingCard):
         clipped or overlaps the line below it. Only resizes when the content
         actually needs more room, so the popup does not jump on every line.
         """
+        # A wrapped QLabel's sizeHint can be a couple of pixels short of
+        # heightForWidth() (Windows font metrics: 95 vs 97 in the failing
+        # test), so the layout would squeeze the label below the height its
+        # text needs. Enforce heightForWidth as a minimum, so the dialog's
+        # sizeHint includes the full wrapped height.
+        for label in (self.phrase_label, self.detail):
+            if label.isVisible() and label.width() > 0:
+                needed = label.heightForWidth(label.width())
+                if needed > label.minimumHeight():
+                    label.setMinimumHeight(needed)
         if self.sizeHint().height() > self.height():
             self.adjustSize()
             self.place()

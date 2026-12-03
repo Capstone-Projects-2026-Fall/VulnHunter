@@ -704,11 +704,16 @@ def test_fix_session_never_passes_a_cmd_shim_to_the_sdk(tmp_path, monkeypatch):
     assert resolve_sdk_cli(path=str(bin_dir)).endswith("claude.exe")
 
     # A plain claude binary (Linux/macOS) is still passed through.
+    # Windows only: shutil.which only finds PATHEXT extensions, so an
+    # extensionless file is never a runnable CLI there; the native Windows
+    # CLI is claude.exe, covered above. The .cmd rejection above stays
+    # unconditional.
     monkeypatch.setattr(fix_session, "_bundled_cli", lambda: None)
-    script = bin_dir / "claude"
-    script.write_text("#!/bin/sh\nexit 0\n")
-    script.chmod(script.stat().st_mode | stat.S_IXUSR)
-    assert resolve_sdk_cli(path=str(bin_dir)) == str(script)
+    if os.name != "nt":
+        script = bin_dir / "claude"
+        script.write_text("#!/bin/sh\nexit 0\n")
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        assert resolve_sdk_cli(path=str(bin_dir)) == str(script)
 
 
 def statuses(by_id, *ids):
