@@ -610,6 +610,31 @@ def test_fix_session_window(qapp, target, monkeypatch):
     assert session.stop_btn.text() == "Close" and not any(KEY in line for line in lines)
 
 
+def test_fix_session_never_passes_a_cmd_shim_to_the_sdk(tmp_path, monkeypatch):
+    """Windows npm install: only claude.CMD is on PATH, and the Agent SDK refuses .cmd/.bat
+    (BatBadBut). The Fix session must pass "" (so the SDK discovers its bundled native exe)
+    or a real .exe, never the .cmd shim."""
+    import gui.fix_session as fix_session
+    from gui.fix_session import resolve_sdk_cli
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "claude.cmd").write_text("@echo off\n")
+    monkeypatch.setattr(fix_session, "_bundled_cli", lambda: None)
+    assert resolve_sdk_cli(path=str(bin_dir)) == ""
+
+    # A bundled native exe is preferred when one exists.
+    monkeypatch.setattr(fix_session, "_bundled_cli", lambda: str(bin_dir / "claude.exe"))
+    assert resolve_sdk_cli(path=str(bin_dir)).endswith("claude.exe")
+
+    # A plain claude binary (Linux/macOS) is still passed through.
+    monkeypatch.setattr(fix_session, "_bundled_cli", lambda: None)
+    script = bin_dir / "claude"
+    script.write_text("#!/bin/sh\nexit 0\n")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    assert resolve_sdk_cli(path=str(bin_dir)) == str(script)
+
+
 def statuses(by_id, *ids):
     return [by_id[i].status for i in ids]
 
