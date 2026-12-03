@@ -1485,10 +1485,6 @@ class DimOverlay(QWidget):
         self._window = window
         window.installEventFilter(self)
         self.setGeometry(window.rect())
-        # Dim only: clicks must pass through to the window underneath, so the
-        # app stays usable while the scanning popup is up. (The popup itself
-        # is non-modal; this overlay must not swallow input as well.)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.show()
         self.raise_()
 
@@ -1597,9 +1593,7 @@ class ScanProgressDialog(FloatingCard):
 
     def __init__(self, parent):
         super().__init__(parent)
-        # Non-modal: the scan runs in the background and the rest of the app
-        # stays usable while it does. The popup is kept, with its Stop button.
-        self.setWindowModality(Qt.NonModal)
+        self.setWindowModality(Qt.WindowModal)
         self._quiet = False
         self.phase_index = 0
 
@@ -2533,12 +2527,9 @@ class ScanPage(QWidget):
         self.progress.cancelled.connect(self._cancel_scan)
         self.progress.set_phase(self._phase)
         self.progress.set_phrase(self.phrases.next(self._phase))
-        # No dim overlay: it covered the whole main window, and its click
-        # pass-through (WA_TransparentForMouseEvents) did not work on
-        # Windows in practice, so the app stayed unusable during a scan
-        # even though the popup itself is non-modal. With no overlay there
-        # is nothing between the mouse and the main window; the popup,
-        # its Stop button, and the inline scan bar are all kept.
+        window = self.window()
+        if window is not self:
+            self._dim = DimOverlay(window)
         self.progress.show()
 
     def _remove_dim(self):
