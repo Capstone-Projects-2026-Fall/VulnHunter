@@ -167,10 +167,9 @@ def test_import_accepts_the_readme_itself_and_refuses_other_files(qapp, tmp_path
     assert window.import_results(str(bad)) is None and "not a zip file" in shown[1]
 
 
-def test_the_import_zip_button_asks_for_a_zip(qapp, tmp_path, monkeypatch):
+def test_the_sidebar_import_takes_a_zip(qapp, tmp_path, monkeypatch):
     zipped = zip_of(results_folder(tmp_path / "r2"), tmp_path / "r2.zip")
     monkeypatch.setattr(gui.QFileDialog, "getOpenFileName", lambda *a, **k: (str(zipped), ""))
     window = new_window(tmp_path)
-    window.show_findings()
-    window.findings_page.import_zip_btn.click()
+    window.nav_import.click()  # one Import takes a zip or a README.md
     assert window.history[0].mode == "Imported"

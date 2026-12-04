@@ -507,6 +507,12 @@ def style_finding_item(item, finding, column):
 class SeverityRowDelegate(QStyledItemDelegate):
     """Draws the severity as a coloured badge. A selected row gets a light outline."""
 
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        title = index.model().headerData(index.column(), Qt.Horizontal)
+        if title in ("Location", "Repository"):  # long paths may break after slashes, dots and underscores
+            option.text = breakable(option.text)
+
     def paint(self, painter, option, index):
         selected = bool(option.state & QStyle.State_Selected)
         opt = QStyleOptionViewItem(option)
@@ -1493,9 +1499,10 @@ class ReportsPage(QWidget):
         timeline_box.setContentsMargins(12, 10, 12, 10)
         timeline_box.addWidget(self.timeline)
         self.agent_table = make_table(list(self.AGENT_COLUMNS))
-        self.agent_table.setColumnWidth(0, 210)
-        self.agent_table.setColumnWidth(8, 170)
-        self.agent_table.horizontalHeader().setStretchLastSection(True)
+        # Every column is as wide as its content; the agent name takes the rest and wraps, so nothing runs off screen.
+        header = self.agent_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
         self.agent_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.agent_table.cellClicked.connect(lambda row, _col: self._pick_agent(row))
         self.timeline.agent_clicked.connect(self._pick_agent)
@@ -1880,9 +1887,6 @@ class HistoryPage(QWidget):
     """Scan runs: every scan, newest first. A page of its own, reached from the sidebar."""
     record_selected = pyqtSignal(int)
     scan_renamed = pyqtSignal(int, str)  # index in the history, the new name ("" to go back to the repository name)
-    new_scan_requested = pyqtSignal()
-    import_requested = pyqtSignal()
-    import_zip_requested = pyqtSignal()
     scan_delete_requested = pyqtSignal(int)  # index in the history, after the user confirmed
     HEADERS = ["Name", "Model", "Mode", "Date", "Findings", "Tokens", "Duration", ""]
     TRASH_COLUMN = 7
@@ -1894,22 +1898,10 @@ class HistoryPage(QWidget):
         super().__init__()
         self.title = QLabel("Scan runs")
         self.title.setObjectName("statsTitle")
-        self.new_scan_btn = QPushButton("New Scan")
-        self.new_scan_btn.setObjectName("primary")
-        self.new_scan_btn.clicked.connect(self.new_scan_requested)
-        self.import_btn = QPushButton("Import Results")
-        self.import_btn.setToolTip("Open the results folder of a VulnHunt scan (the folder with its README.md).")
-        self.import_btn.clicked.connect(self.import_requested)
-        self.import_zip_btn = QPushButton("Import zip")
-        self.import_zip_btn.setToolTip("Open a .zip of a VulnHunt results folder.")
-        self.import_zip_btn.clicked.connect(self.import_zip_requested)
         title_row = QHBoxLayout()
         title_row.setSpacing(10)
         title_row.addWidget(self.title)
         title_row.addStretch()
-        title_row.addWidget(self.import_zip_btn)
-        title_row.addWidget(self.import_btn)
-        title_row.addWidget(self.new_scan_btn)
         self._filling = False  # True while rows are being built, so that is not taken for typing a new name
 
         self.repo_filter = QComboBox()
@@ -2264,9 +2256,6 @@ class BoardView(QWidget):
 
 class FindingsPage(QWidget):
     """Findings: every finding across repositories (the latest scan of each), as a list or a board."""
-    new_scan_requested = pyqtSignal()
-    import_requested = pyqtSignal()
-    import_zip_requested = pyqtSignal()
     finding_selected = pyqtSignal(int, str)  # index of the scan in the history, finding id
     ALL_SEVERITIES = "All severities"
     COLUMNS = ("ID", "Severity", "Finding", "Repository", "Location", "Status")
@@ -2284,22 +2273,10 @@ class FindingsPage(QWidget):
 
         title = QLabel("Findings")
         title.setObjectName("statsTitle")
-        self.new_scan_btn = QPushButton("New Scan")
-        self.new_scan_btn.setObjectName("primary")
-        self.new_scan_btn.clicked.connect(self.new_scan_requested)
-        self.import_btn = QPushButton("Import Results")
-        self.import_btn.setToolTip("Open the results folder of a VulnHunt scan (the folder with its README.md).")
-        self.import_btn.clicked.connect(self.import_requested)
-        self.import_zip_btn = QPushButton("Import zip")
-        self.import_zip_btn.setToolTip("Open a .zip of a VulnHunt results folder.")
-        self.import_zip_btn.clicked.connect(self.import_zip_requested)
         title_row = QHBoxLayout()
         title_row.setSpacing(10)
         title_row.addWidget(title)
         title_row.addStretch()
-        title_row.addWidget(self.import_zip_btn)
-        title_row.addWidget(self.import_btn)
-        title_row.addWidget(self.new_scan_btn)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 24)
@@ -4429,6 +4406,7 @@ class MainWindow(QMainWindow):
         self.nav_import.setStyleSheet("padding: 8px 12px; text-align: left; background: transparent; border: 0; "
                                       "color: #38BDF8; font-weight: 600;")
         self.nav_import.setCursor(Qt.PointingHandCursor)
+        self.nav_import.setToolTip("Add a scan's results: pick the README.md in its results folder, or a .zip of it.")
         self.nav_import.clicked.connect(lambda: self.import_results())
         side.addWidget(self.nav_import)
         side.addStretch()
@@ -4455,17 +4433,11 @@ class MainWindow(QMainWindow):
         self.home_page.finding_requested.connect(self.open_finding)
         self.home_page.record_requested.connect(self.open_record)
         self.home_page.samples_requested.connect(lambda: self.set_samples(True))
-        self.history_page.new_scan_requested.connect(self.new_scan)
-        self.history_page.import_requested.connect(self.import_results)
-        self.history_page.import_zip_requested.connect(self.import_results_zip)
         self.history_page.scan_renamed.connect(self.rename_scan)
         for button in self.findings_page.view_buttons.values():
             button.clicked.connect(lambda _c=False: self._sync_nav())
         self.history_page.scan_delete_requested.connect(self.delete_scan)
         self.scan_page.back_requested.connect(self._leave_scan)
-        self.findings_page.new_scan_requested.connect(self.new_scan)
-        self.findings_page.import_requested.connect(self.import_results)
-        self.findings_page.import_zip_requested.connect(self.import_results_zip)
         self.reports_page.logs_requested.connect(self.import_logs)
         self.scan_page.agents_requested.connect(self.show_agents)
         self.findings_page.finding_selected.connect(self.open_finding)
@@ -4783,7 +4755,9 @@ class MainWindow(QMainWindow):
             if not start or not Path(start).is_dir():
                 downloads = Path.home() / "Downloads"
                 start = str(downloads if downloads.is_dir() else Path.home())
-            folder = QFileDialog.getExistingDirectory(self, "Choose a VulnHunt results folder", start)
+            folder, _filter = QFileDialog.getOpenFileName(
+                self, "Choose the README.md of a results folder, or a .zip of it", start,
+                "VulnHunt results (README.md *.zip)")
         if not folder:
             return None
         try:
@@ -4820,14 +4794,6 @@ class MainWindow(QMainWindow):
                 return str(chosen.parent)
             raise ResultsError("Choose a results folder, a .zip of one, or its README.md.")
         return str(chosen)
-
-    def import_results_zip(self):
-        start = self.app_settings.value(IMPORT_DIR_KEY, "", type=str)
-        if not start or not Path(start).is_dir():
-            start = str(Path.home() / "Downloads" if (Path.home() / "Downloads").is_dir() else Path.home())
-        path, _filter = QFileDialog.getOpenFileName(self, "Choose a zip of a VulnHunt results folder", start,
-                                                    "Zip files (*.zip)")
-        return self.import_results(path) if path else None
 
     def _link_logs(self):
         """Give each scan the tokens and duration of the agent logs that carry its run id."""

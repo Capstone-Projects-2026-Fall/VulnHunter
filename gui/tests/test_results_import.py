@@ -322,17 +322,17 @@ def test_a_bad_folder_shows_the_reason_and_changes_nothing(qapp, tmp_path, monke
 
 
 def test_cancelling_the_folder_dialog_does_nothing(qapp, monkeypatch):
-    monkeypatch.setattr(gui.QFileDialog, "getExistingDirectory", lambda *a, **k: "")
+    monkeypatch.setattr(gui.QFileDialog, "getOpenFileName", lambda *a, **k: ("", ""))
     window = MainWindow()
     before = len(window.history)
     assert window.import_results() is None and len(window.history) == before
 
 
 def test_the_import_button_asks_for_a_folder(qapp, report, monkeypatch):
-    monkeypatch.setattr(gui.QFileDialog, "getExistingDirectory", lambda *a, **k: str(report))
+    monkeypatch.setattr(gui.QFileDialog, "getOpenFileName", lambda *a, **k: (str(report / "README.md"), ""))
     window = MainWindow()
     window.show_findings()
-    window.findings_page.import_btn.click()
+    window.nav_import.click()
     assert window.history[0].mode == "Imported"
 
 

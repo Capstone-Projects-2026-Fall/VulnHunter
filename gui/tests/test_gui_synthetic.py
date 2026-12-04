@@ -1620,10 +1620,11 @@ def test_findings_and_scan_runs_are_separate_pages(qapp):
     window.home_page.findings_requested.emit()
     assert window.stack.currentIndex() == window.FINDINGS
 
-    for button in (page.new_scan_btn, window.history_page.new_scan_btn):  # New scan works from either page
-        window.show_history()
-        button.click()
-        assert window.stack.currentIndex() == window.SCAN
+    for page_with_none in (page, window.history_page):  # one New scan and one Import, both in the sidebar
+        assert not hasattr(page_with_none, "new_scan_btn") and not hasattr(page_with_none, "import_btn")
+    window.show_history()
+    window.side_new_scan.click()
+    assert window.stack.currentIndex() == window.SCAN
 
 
 def test_choosing_a_finding_opens_its_scan_with_the_details_open(qapp):
