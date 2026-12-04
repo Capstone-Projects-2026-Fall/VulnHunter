@@ -12,6 +12,8 @@ mock GUI behaves as designed; they do not test real VulnHunter output.
 from dataclasses import replace
 
 import pytest
+import sys
+import time
 from PyQt5.QtCore import QEvent, QPoint, Qt
 from PyQt5.QtGui import QKeyEvent
 from PyQt5.QtCore import QSettings
@@ -20,7 +22,7 @@ from PyQt5.QtWidgets import QApplication, QLabel
 from gui import main_gui as gui
 from gui.main_gui import HistoryPage, MainWindow, ScanPage
 from gui.data.mock_data import (
-    DISABLED_MODELS, MODEL_IDS, SAMPLE_FINDINGS, SAMPLE_OUTPUT, SAMPLE_SNIPPETS, SEED_HISTORY,
+    MODEL_IDS, SAMPLE_FINDINGS, SAMPLE_OUTPUT, SAMPLE_SNIPPETS, SEED_HISTORY,
     SEVERITY_ORDER, Finding, code_url, sample_fix, sample_issue, sample_snippet, split_location,
 )
 
@@ -38,6 +40,16 @@ def qapp():
     if app is None:
         app = QApplication([])
     yield app
+
+
+def wait_until(cond, timeout=15.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        QApplication.processEvents()
+        time.sleep(0.05)
+    return cond()
 
 
 def run_demo_scan(page):
@@ -92,8 +104,9 @@ def test_finished_scan_is_added_to_history_and_can_be_reopened(qapp):
     assert window.scan_page.table.rowCount() == len(SAMPLE_FINDINGS)
 
 
-def test_seed_history_is_shown_on_startup(qapp):
-    window = MainWindow()
+def test_seed_history_is_shown_on_startup(qapp, tmp_path):
+    # Isolated history: the real history.json (live scans) must not leak in.
+    window = MainWindow(history_path=tmp_path / "history.json")
     assert window.history_page.table.rowCount() == len(SEED_HISTORY)
 
 
@@ -191,18 +204,40 @@ def test_blank_repo_in_demo_mode_still_scans(qapp):
     assert records and records[0].repo.strip()
 
 
+# Live route
+
+def test_live_scan_without_a_target_asks_for_one(qapp):
+    page = ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
+    page.demo.setChecked(False)
+    page.start_scan()
+
+    assert "Enter a GitHub URL or pick a folder" in page.output.toPlainText()
+    assert page.table.rowCount() == 0
+    assert not page.timer.isActive()
+    assert page._live is None and page.scan_btn.isEnabled()
+
+
+def test_main_window_wires_scan_page_settings_to_connector_page(qapp):
+    window = MainWindow()
+    assert window.scan_page.settings_provider == window.connector_page.get_settings
+    index = window.connector_page.provider_box.findData("deepseek")
+    assert index >= 0
+    window.connector_page.provider_box.setCurrentIndex(index)
+    window.connector_page.api_key.setText("<redacted>")
+    settings = window.scan_page.settings_provider("deepseek")
+    assert settings["api_key"] == "<redacted>"
+    assert settings["base_url"] == "https://api.deepseek.com/anthropic"
+
+
 # Model dropdown
 
-def test_model_dropdown_enabled_and_disabled_entries(qapp):
+def test_model_dropdown_offers_only_claude_and_deepseek(qapp):
     page = ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
     model = page.model_box.model()
-    enabled = [page.model_box.itemText(i) for i in range(page.model_box.count())
-               if model.item(i).isEnabled()]
-    disabled = [page.model_box.itemText(i) for i in range(page.model_box.count())
-                if not model.item(i).isEnabled()]
-    assert enabled == list(MODEL_IDS)
-    assert len(disabled) == len(DISABLED_MODELS)
-    assert all("not available yet" in name for name in disabled)
+    items = [page.model_box.itemText(i) for i in range(page.model_box.count())]
+    assert items == list(MODEL_IDS) == ["Claude Opus", "DeepSeek"]
+    assert all(model.item(i).isEnabled() for i in range(page.model_box.count()))
+    assert not any("openai" in name.lower() or "gemini" in name.lower() for name in items)
 
 
 def test_model_dropdown_selection_can_change(qapp):
@@ -443,7 +478,8 @@ def test_home_page_widgets_use_the_sized_object_names(qapp):
     assert home.welcome.text() == "Welcome back, dev"
 
 
-# Findings open under their row; Accept fix, Dispute and Verify (all mocked)
+# Findings open under their row; Accept fix and Verify run the real agent, Dispute is mocked.
+
 
 def scan_with_findings(qapp):
     page = ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
@@ -559,25 +595,6 @@ def test_the_details_row_gets_the_height_it_needs(qapp):
     page.panel.dispute_btn.click()  # the inline form makes it taller
     assert page.table.rowHeight(page._detail_row) > before
     window.close()
-
-
-def test_accept_fix_then_verify(qapp):
-    page = scan_with_findings(qapp)
-    panel = open_finding(page, "VULN-005")
-    finding = panel.finding
-    assert not panel.verify_btn.isEnabled() and panel.verify_btn.toolTip() == "Accept the fix first."
-
-    panel.accept_btn.click()
-    assert finding.status == "Fix accepted"
-    assert table_column(page, 4)[page._rows.index(finding)] == "Fix accepted"
-    assert not panel.accept_btn.isEnabled() and panel.verify_btn.isEnabled()
-    assert "Nothing was changed" in panel.action_note.text()
-    assert gui.status_group(finding.status) == "In progress"
-
-    panel.verify_btn.click()
-    assert finding.status == "Verified" and not panel.verify_btn.isEnabled()
-    assert "Mocked" in panel.action_note.text()
-    assert table_column(page, 4)[page._rows.index(finding)] == "Verified"
 
 
 def test_dispute_needs_a_reason_and_other_needs_a_note(qapp):
@@ -1231,6 +1248,49 @@ def test_cancelling_removes_the_dim_overlay(qapp):
     window.close()
 
 
+def test_scan_popup_is_modal_and_blocks_the_window(qapp):
+    """The radar popup is modal again: it blocks the app during a scan, and
+    the dim overlay behind it is back. The popup itself is kept, with its
+    Stop button, and its text still wraps (see the wrapping test below)."""
+    window = MainWindow(QSettings())
+    window.resize(1360, 900)
+    window.show()
+    qapp.processEvents()
+    window.new_scan()
+    page = window.scan_page
+    page.start_scan()
+    page.timer.stop()
+    qapp.processEvents()
+    popup = page.progress
+    assert popup is not None and popup.isVisible()
+    assert popup.isModal() and popup.windowModality() == Qt.WindowModal
+    assert page._dim is not None
+    assert not page._dim.testAttribute(Qt.WA_TransparentForMouseEvents)
+    page.reset()
+    assert page.progress is None and page._dim is None
+    window.close()
+
+
+def test_scan_popup_text_wraps_instead_of_clipping(qapp):
+    """A long phrase and a long live log line must wrap and fit: the popup
+    wants more room than the 410px card it was shown with, and once it has
+    it no label is squeezed below the height its wrapped text needs."""
+    popup = gui.ScanProgressDialog(None)
+    popup.set_live(lambda: True)
+    popup.show()
+    qapp.processEvents()
+    popup.set_phrase("Almost there. Counting what's left, sorting by severity, and ruling out every false alarm one by one...")
+    popup.set_detail("[agent] Read app/routes/contributions.js and then wrote a very long log line about the sweep that keeps going and going")
+    qapp.processEvents()
+    assert popup.sizeHint().height() > 410
+    popup.resize(520, popup.sizeHint().height())
+    qapp.processEvents()
+    assert popup.phrase_label.height() >= popup.phrase_label.heightForWidth(popup.phrase_label.width())
+    assert popup.detail.height() >= popup.detail.heightForWidth(popup.detail.width())
+    assert not popup.phrase_label.geometry().intersects(popup.note.geometry())
+    assert not popup.detail.geometry().intersects(popup.cancel_btn.geometry())
+
+
 def test_severity_panel_text_is_one_size():
     for name in ("severityHeading", "severityHeadline", "severityDetail"):
         assert f"QLabel#{name} {{ font-size: " in gui.STYLE
@@ -1316,13 +1376,15 @@ def test_a_closing_status_change_mutes_the_row(qapp):
     from PyQt5.QtGui import QColor
     page = scan_with_findings(qapp)
     panel = open_finding(page, "VULN-005")
-    panel.accept_btn.click()
+    # Accept fix no longer flips the status on sample data, so change it
+    # the way a real fix run would and check the row keeps its colour.
+    panel.finding.status = "Fix accepted"
+    panel._done()
     row = page._rows.index(panel.finding)
     assert page.table.item(row, 4).text() == "Fix accepted"
     assert page.table.item(row, 2).data(Qt.ForegroundRole) is None  # still open work
     panel.verify_btn.click()
     assert page.table.item(row, 2).foreground().color() == QColor("#6B7F99")
-
 
 def test_tracker_counts_use_the_tier_colours(qapp):
     tracker = gui.SeverityTracker()
@@ -1397,6 +1459,8 @@ def test_sonar_scope_paints_at_every_size(qapp):
     for size in (48, 96, 170):
         assert not gui.RadarSpinner(size=size).grab().isNull()
 
+
+# Closed findings are muted; open work comes first
 
 # High+ is a deeper red than High
 
@@ -1515,7 +1579,9 @@ def test_scan_table_sorts_by_header_click(qapp):
     page = scan_with_findings(qapp)
     header = page.table.horizontalHeader()
     default = [f.id for f in page._rows]
-    assert [f.severity for f in page._rows] == sorted((f.severity for f in page._rows), key=gui.SEVERITY_ORDER.index)
+    # default order: open findings first, then closed ones, each by severity
+    key = [(not gui.is_open(f), gui.SEVERITY_ORDER.index(f.severity)) for f in page._rows]
+    assert key == sorted(key)
 
     page._toggle_sort(3)  # Location, ascending
     locations = [f.location for f in page._rows]
@@ -1544,9 +1610,10 @@ def test_sorting_closes_the_details_and_keeps_the_selection(qapp):
     assert page._current_finding().id == "VULN-005"
 
 
-def test_board_lists_the_latest_scan_of_each_repo(qapp):
+def test_board_lists_the_latest_scan_of_each_repo(qapp, tmp_path):
     from gui.data.mock_data import latest_scan_indexes
-    window = MainWindow(QSettings())
+    # Isolated history: the real history.json (live scans) must not leak in.
+    window = MainWindow(QSettings(), history_path=tmp_path / "history.json")
     page = window.findings_page
     page.refresh(window.history)
     latest = latest_scan_indexes(window.history)
@@ -1639,7 +1706,11 @@ def test_choosing_a_finding_opens_its_scan_with_the_details_open(qapp):
 
 
 def test_a_dispute_shows_up_on_the_board(qapp):
-    window = MainWindow(QSettings())
+    # Use the default settings (patched by isolated_settings to a temp
+    # file): a real QSettings() persists disputes to
+    # ~/.config/Unknown Organization.conf, so a second run would see
+    # "Disputed 2" instead of "Disputed 1".
+    window = MainWindow()
     window.show_findings()
     board = window.findings_page
     row = next(r for r, (_i, _repo, f) in enumerate(board._shown) if f.status == "Open")

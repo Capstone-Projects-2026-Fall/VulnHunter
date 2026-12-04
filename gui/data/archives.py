@@ -10,7 +10,7 @@ import zlib
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
-from gui.data.live_scan import APP_DIR
+APP_DIR = Path.home() / ".vulnhunter-gui"  # where unpacked zips go
 
 MAX_FILES = 20000
 MAX_TOTAL_BYTES = 500 * 1024 * 1024

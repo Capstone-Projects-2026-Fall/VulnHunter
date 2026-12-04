@@ -59,3 +59,6 @@ work/
 # Stray dir from a mis-quoted URL (e.g. a test writing "https://..." as a path)
 https:/
 
+
+# VulnHunter scan output
+*_VULNHUNT_RESULTS_*/

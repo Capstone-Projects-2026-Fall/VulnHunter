@@ -10,6 +10,7 @@ import math
 import os
 import random
 import re
+import time
 from urllib.parse import quote
 from dataclasses import replace
 from datetime import datetime
@@ -20,15 +21,15 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from PyQt5.QtCore import QEvent, QPoint, QPointF, QRectF, QSettings, Qt, QTimer, QUrl, pyqtSignal
+from PyQt5.QtCore import QEvent, QPoint, QPointF, QRectF, QSettings, Qt, QStringListModel, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import (
     QBrush, QColor, QConicalGradient, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
     QTextCursor, QTextFormat,
 )
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QGridLayout,
-    QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
-    QFileDialog, QMenu, QMessageBox, QPlainTextEdit, QToolTip, QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFileDialog, QGridLayout,
+    QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
+    QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QToolTip, QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate,
     QShortcut, QStyleOptionViewItem, QTabBar, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
     QSizePolicy,
 )
@@ -37,14 +38,13 @@ from gui.data import activity, archives, stats
 from gui.data.agent_logs import LogsError, format_duration, format_tokens, parse_agent_logs
 from gui.data.results_parser import ResultsError, parse_results_folder, record_from_results
 from gui.data.mock_data import (
-    ALL_REPOS, DISABLED_MODELS, HUNT_PHASE, DISPUTE_REASONS,
+    ALL_REPOS, HUNT_PHASE, DISPUTE_REASONS,
     MODEL_IDS, REPO_URL, SAMPLE_FINDINGS, SAMPLE_OUTPUT, SCAN_PHASES, SCAN_PHRASES, SEED_HISTORY,
     SEVERITY_ORDER, ScanRecord, code_url, phase_of_line,
-    cwe_name, cwe_url, latest_scan_indexes, result_level, sample_fix,
+    cwe_name, cwe_url, is_open, latest_scan_indexes, result_level, sample_fix,
     repo_name, sample_issue, sample_snippet, severity_summary, split_location, status_group,
     STATUS_GROUPS, finding_sort_key, severity_rank,
 )
-from gui.scan_worker import ScanWorker
 
 SAMPLES_KEY = "samples/shown"
 SAMPLES_BY_DEFAULT = False  # a new user starts with an empty workspace; the tests turn this on
@@ -118,8 +118,18 @@ def theme_widget(widget):
         widget.setProperty("themedCss", None)
         widget.setStyleSheet(widget.property("darkCss"))
 
-from gui.data import live_scan
 from gui.api_conn_page import ApiConnectorPage
+from gui.fix_session import (
+    FixSession, PrStateChecker, checkout_pull_request, clean_fix_files, current_branch, fix_prerequisites,
+    fix_results, pr_info, pr_number,
+)
+from gui.history_store import (
+    default_history_path, load_live_history, load_recent_repos, save_live_history,
+    save_recent_repo,
+)
+from gui.live_scan import LIVE_STAGE_NAMES, LiveScan, format_elapsed, prior_results, provider_for_label, stage_for_line
+from gui.results_parser import code_snippet, finding_issue, to_record
+from gui.scan_runner import is_repo_url, scan_metadata
 
 STYLE = """
 QWidget {
@@ -274,6 +284,9 @@ SEVERITY_COLORS = {
     "Low": ("#54481A", "#FFE08A"),  # yellow
     "Informational": ("#1C2A44", "#B7C6DD"),  # blue-grey
 }
+# Closed findings (Verified, Merged, Disputed) are muted so open work stands out; their severity stays visible.
+CLOSED_ROW = ("#111D30", "#7F93AD")  # background, text
+CLOSED_DONE_STATUS = "#4ADE80"  # Verified / Merged in the status cell
 PREFERRED_WINDOW_SIZE = (1360, 920)
 
 
@@ -579,11 +592,21 @@ class SeverityTracker(QFrame):
             row.addWidget(count)
             box.addLayout(row)
             self.counts[name] = count
+        self.resolved = QLabel()
+        self.resolved.setObjectName("severityDetail")
+        self.resolved.setStyleSheet(f"color: {CLOSED_ROW[1]};")
+        self.resolved.setToolTip("Verified, merged or disputed findings, not counted above.")
+        self.resolved.hide()
+        box.addWidget(self.resolved)
         box.addStretch()
 
     def update_counts(self, findings):
+        """Counts the open findings per tier; closed ones (verified, merged, disputed) are summed below."""
         for name, label in self.counts.items():
-            label.setText(str(sum(f.severity == name for f in findings)))
+            label.setText(str(sum(f.severity == name and is_open(f) for f in findings)))
+        closed = sum(not is_open(f) for f in findings)
+        self.resolved.setText(f"{closed} resolved")
+        self.resolved.setVisible(bool(closed))
 
 HOME_QSS = """
 #homePage {
@@ -2535,40 +2558,6 @@ def load_import_folders(settings):
     return [p for p in data if isinstance(p, str)] if isinstance(data, list) else []
 
 
-LIVE_KEY = "scans/live"
-
-
-def load_live_meta(settings):
-    """What a live scan measured (model, tokens, time, cost), by results folder, so it survives a restart."""
-    try:
-        data = json.loads(settings.value(LIVE_KEY, "{}", type=str) or "{}")
-    except (TypeError, ValueError):
-        return {}
-    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, dict)} if isinstance(data, dict) else {}
-
-
-def save_live_meta(settings, meta):
-    settings.setValue(LIVE_KEY, json.dumps(meta))
-    settings.sync()
-
-
-def live_meta_of(record):
-    return {"repo": record.repo, "model": record.model, "date": record.date, "tokens": record.tokens,
-            "duration": record.duration, "cost_usd": record.cost_usd}
-
-
-def restore_live(record, meta):
-    """A results folder that came from a live scan of this app gets its live details back."""
-    saved = meta.get(record.source)
-    if not saved:
-        return record
-    cost = saved.get("cost_usd")
-    return replace(record, mode="Live", repo=str(saved.get("repo") or record.repo),
-                   model=str(saved.get("model") or record.model), date=str(saved.get("date") or record.date),
-                   tokens=str(saved.get("tokens") or record.tokens), duration=str(saved.get("duration") or record.duration),
-                   cost_usd=float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None)
-
-
 def load_log_folders(settings):
     try:
         data = json.loads(settings.value(LOGS_KEY, "[]", type=str) or "[]")
@@ -2588,8 +2577,6 @@ def save_import_folders(settings, folders):
 
 
 DISPUTES_KEY = "findings/disputes"
-
-
 def load_disputes(settings):
     """{'repo|finding id': {'reason': ..., 'note': ...}} saved from earlier sessions."""
     try:
@@ -2981,9 +2968,15 @@ class ScanProgressDialog(FloatingCard):
         self.phrase_label.setAlignment(Qt.AlignCenter)
         self.phrase_label.setWordWrap(True)
         self.phrase_label.setMinimumHeight(60)
-        note = QLabel("Sample data replay")
-        note.setObjectName("muted")
-        note.setAlignment(Qt.AlignCenter)
+        self.note = QLabel("Sample data replay")
+        self.note.setObjectName("muted")
+        self.note.setAlignment(Qt.AlignCenter)
+        self.detail = QLabel()  # latest activity of a live scan
+        self.detail.setObjectName("muted")
+        self.detail.setAlignment(Qt.AlignCenter)
+        self.detail.setWordWrap(True)
+        self.detail.hide()
+        self.confirm_cancel = None  # fn() -> bool, asked before a live scan is stopped
         self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.clicked.connect(self.reject)
 
@@ -2993,7 +2986,8 @@ class ScanProgressDialog(FloatingCard):
         layout.addWidget(self.spinner, 0, Qt.AlignHCenter)
         layout.addSpacing(6)
         layout.addWidget(self.phrase_label)
-        layout.addWidget(note)
+        layout.addWidget(self.note)
+        layout.addWidget(self.detail)
         layout.addSpacing(10)
         layout.addWidget(self.cancel_btn, 0, Qt.AlignHCenter)
 
@@ -3002,6 +2996,41 @@ class ScanProgressDialog(FloatingCard):
 
     def set_phrase(self, text):
         self.phrase_label.setText(text)
+        self._refit()
+
+    def _refit(self):
+        """Grow (never shrink) the popup to fit its wrapped text, staying centred.
+
+        The phrase and the live detail wrap to more lines than the card was
+        shown with; without this the layout squeezes them and the text is
+        clipped or overlaps the line below it. Only resizes when the content
+        actually needs more room, so the popup does not jump on every line.
+        """
+        # A wrapped QLabel's sizeHint can be a couple of pixels short of
+        # heightForWidth() (Windows font metrics: 95 vs 97 in the failing
+        # test), so the layout would squeeze the label below the height its
+        # text needs. Enforce heightForWidth as a minimum, so the dialog's
+        # sizeHint includes the full wrapped height.
+        for label in (self.phrase_label, self.detail):
+            if label.isVisible() and label.width() > 0:
+                needed = label.heightForWidth(label.width())
+                if needed > label.minimumHeight():
+                    label.setMinimumHeight(needed)
+        if self.sizeHint().height() > self.height():
+            self.adjustSize()
+            self.place()
+
+    def set_live(self, confirm_cancel):
+        """A real scan: say so, show its latest activity, and confirm before stopping it."""
+        self.note.setText("Live scan, read-only. This can take 30 to 60 minutes.")
+        self.cancel_btn.setText("Stop scan")
+        self.confirm_cancel = confirm_cancel
+        self.detail.show()
+        self._refit()
+
+    def set_detail(self, text):
+        self.detail.setText(text if len(text) <= 90 else text[:87] + "...")
+        self._refit()
 
     def finish(self):
         """Close because the scan finished (not because the user cancelled)."""
@@ -3010,8 +3039,69 @@ class ScanProgressDialog(FloatingCard):
 
     def reject(self):
         if not self._quiet:
+            if self.confirm_cancel is not None and not self.confirm_cancel():
+                return
             self.cancelled.emit()
         super().reject()
+
+
+class PullRequestBanner(QFrame):
+    """Pull requests from fix sessions for the scan on screen, one row each, with the next steps.
+
+    A row stays while any of its findings is "PR open". Verify checks the scanned folder's current code,
+    so each pull request is checked out and verified on its own.
+    """
+    open_requested = pyqtSignal(str)  # PR URL
+    checkout_requested = pyqtSignal(str)
+    verify_requested = pyqtSignal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("card")
+        self.rows = {}  # PR URL -> {"label", "open_btn", "checkout_btn", "verify_btn"}
+        self._box = QVBoxLayout(self)
+        self._box.setContentsMargins(16, 10, 16, 10)
+        self._box.setSpacing(6)
+        self.hide()
+
+    def set_prs(self, prs):
+        """prs: [{"url", "number", "branch", "ids" (all it fixes), "open_ids" (still to verify), "checked_out"}]."""
+        while self._box.count():
+            item = self._box.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        self.rows = {}
+        for pr in prs:
+            row = QWidget()
+            line = QHBoxLayout(row)
+            line.setContentsMargins(0, 0, 0, 0)
+            where = "checked out here" if pr["checked_out"] else f"branch {pr['branch'] or '?'}, not checked out"
+            label = QLabel(f"Pull request #{pr['number']} fixes {', '.join(pr['ids'])}. "
+                           f"Still to verify: {', '.join(pr['open_ids'])}  ({where})")
+            label.setWordWrap(True)
+            open_btn = QPushButton("Open PR ↗")
+            open_btn.setObjectName("link")
+            open_btn.setCursor(Qt.PointingHandCursor)
+            checkout_btn = QPushButton("Check out the fix")
+            checkout_btn.setToolTip("Put this pull request's code in the scanned folder so Verify can check it.")
+            checkout_btn.setVisible(not pr["checked_out"])
+            verify_btn = QPushButton("Verify")
+            verify_btn.setToolTip(f"Verify {', '.join(pr['open_ids'])} in one run against the scanned folder's code.")
+            if pr["checked_out"]:
+                verify_btn.setObjectName("primary")
+            else:
+                checkout_btn.setObjectName("primary")
+            url = pr["url"]
+            open_btn.clicked.connect(lambda _=False, u=url: self.open_requested.emit(u))
+            checkout_btn.clicked.connect(lambda _=False, u=url: self.checkout_requested.emit(u))
+            verify_btn.clicked.connect(lambda _=False, u=url: self.verify_requested.emit(u))
+            line.addWidget(label, 1)
+            for btn in (open_btn, checkout_btn, verify_btn):
+                line.addWidget(btn)
+            self._box.addWidget(row)
+            self.rows[url] = {"label": label, "open_btn": open_btn, "checkout_btn": checkout_btn,
+                              "verify_btn": verify_btn}
+        self.setVisible(bool(prs))
 
 
 class ResultBanner(QFrame):
@@ -3059,19 +3149,28 @@ class ResultBanner(QFrame):
 class FindingPanel(QFrame):
     """What opens under a clicked finding: the issue, where it is, the proposed fix, and the actions.
 
-    Accept fix, Dispute and Verify are mocked: they change sample data only and never touch a repository.
+    Accept fix opens an interactive Fix session (see gui/fix_session.py).
+    Dispute only changes sample data and never touches a repository.
     """
     changed = pyqtSignal()  # the finding's status or decision changed
+    verify_requested = pyqtSignal(object)  # a live finding: run the real verify on it
+    fix_requested = pyqtSignal(object)  # a live finding: open a Fix session for it
     resized = pyqtSignal()  # the panel's height changed (a form opened, a note appeared)
-    FIX_ACCEPTED_NOTE = ("Fix accepted (sample). A real run would write tests and open a pull request. "
-                         "Nothing was changed.")
-    VERIFIED_NOTE = "Verified (sample verdict: fixed). Mocked: nothing was actually checked."
+    FIX_ACCEPTED_NOTE = (
+        "Fix accepted: the /vulnhunter-fix run finished (exit 0). "
+        "Check the run log and the branch or pull request it opened."
+    )
+    VERIFIED_NOTE = (
+        "Verified: python -m agent --mode=verify passed for this finding's "
+        "GitHub issue (exit 0)."
+    )
     REASON_PROMPT = "Choose a reason"
     NOT_CONNECTED = "Accept fix and Verify are not connected to real findings in this version. Dispute still works."
 
-    def __init__(self, finding):
+    def __init__(self, finding, context=None):
         super().__init__()
         self.finding = finding
+        self.context = dict(context or {})
         self.setObjectName("findingPanel")
         colours = SEVERITY_COLORS.get(finding.severity)
         accent = colours[1] if colours else "#38BDF8"
@@ -3084,7 +3183,9 @@ class FindingPanel(QFrame):
         self.cwe_link.setObjectName("link")
         self.cwe_link.setCursor(Qt.PointingHandCursor)
         self.cwe_link.clicked.connect(self._open_cwe)
-        if finding.imported:  # read from a real report: show what the report says
+        if finding.details:  # a live scan's finding: the report text saved with it
+            wrong, attacker = finding_issue(finding)
+        elif finding.imported:  # read from a real report: show what the report says
             root = finding.root_cause
             if not root:
                 wrong = finding.title
@@ -3117,9 +3218,15 @@ class FindingPanel(QFrame):
         self.code_view.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.code_view.setStyleSheet("font-family: Consolas, 'Courier New', monospace;")
         self._show_code()
-        self.fix_text = self._body((finding.fix or "The report has no fix for this finding.") if finding.imported
-                                   else sample_fix(finding))
-        self.fix_heading = self._section("Proposed fix" if finding.imported else "Proposed fix (sample)")
+        if finding.details:
+            fix = finding.details.get("fix", "See the results folder.")
+        elif finding.imported:
+            fix = finding.fix or "The report has no fix for this finding."
+        else:
+            fix = sample_fix(finding)
+        self.fix_text = self._body(fix)
+        self.fix_heading = self._section("Proposed fix" if finding.details or finding.imported else "Proposed fix (sample)")
+        self.saved_note = finding.details.get("note", "")  # shown again when a live finding is reopened
         self.decision_label = self._body("")
         self.decision_label.setObjectName("muted")
         self.action_note = self._body("")
@@ -3135,7 +3242,10 @@ class FindingPanel(QFrame):
         self.accept_btn.setObjectName("primary")
         self.dispute_btn = QPushButton("Dispute")
         self.verify_btn = QPushButton("Verify")
-        self.accept_btn.setToolTip("Accept the proposed fix (mocked: shows what a real run would do).")
+        self.accept_btn.setToolTip(
+            "Run /vulnhunter-fix on the cloned repo for this scan. "
+            "Needs a live scan, the Claude model and the Claude Code CLI."
+        )
         self.dispute_btn.setToolTip("Dispute this finding: false positive, handled elsewhere, or the fix would "
                                     "break something. A reason is required.")
         self.accept_btn.clicked.connect(self._accept_fix)
@@ -3214,6 +3324,12 @@ class FindingPanel(QFrame):
         box.addSpacing(4)
         box.addLayout(actions)
         box.addWidget(self.decision_form)
+        self.run_log = QPlainTextEdit()
+        self.run_log.setObjectName("fix-verify-log")
+        self.run_log.setReadOnly(True)
+        self.run_log.setMaximumHeight(160)
+        self.run_log.setVisible(False)
+        self._panel_layout = box
         self.refresh()
 
     @staticmethod
@@ -3230,13 +3346,14 @@ class FindingPanel(QFrame):
         return label
 
     def _show_code(self):
-        if self.finding.imported:  # a report has no source code to show, and sample code would be invented
+        live = bool(self.finding.details)
+        if self.finding.imported and not live:  # a report has no source code to show, and sample code would be invented
             self.code_view.hide()
             return
-        snippet = sample_snippet(self.finding)
+        snippet = code_snippet(self.finding) if live else sample_snippet(self.finding)
         _path, flagged = split_location(self.finding.location)
         if not snippet:
-            self.code_view.setPlainText("No sample code for this finding.")
+            self.code_view.setPlainText("The code is not available." if live else "No sample code for this finding.")
             self.code_view.setFixedHeight(44)
             return
         lines = [f"{'>' if number == flagged else ' '} {number:>4} | {text}" for number, text in snippet]
@@ -3264,13 +3381,30 @@ class FindingPanel(QFrame):
             self.cwe_link.setText(f"{finding.cwe} {name} ↗" if name else f"{finding.cwe} ↗")
             self.cwe_link.setToolTip(url)
         status = finding.status
-        self.accept_btn.setEnabled(status not in ("Fix accepted", "Verified", "Merged", "Disputed"))
+        if finding.details:  # live: opens a Fix session window running /vulnhunter-fix
+            self.accept_btn.setEnabled(status not in ("Verified", "Disputed", "Fixing", "PR open"))
+            if status == "Fixing":
+                tip = "A fix session is working on this finding."
+            elif status == "PR open":
+                tip = (f"Already in pull request #{finding.details.get('pr_number', '?')}. Check it out and "
+                       "verify it from the pull request bar.")
+            else:
+                tip = ("Fix this finding with /vulnhunter-fix in a Fix session window (in-place: writes tests, "
+                       "changes code, opens a pull request). Trusted repos only.")
+            self.accept_btn.setToolTip(tip)
+        else:
+            self.accept_btn.setEnabled(status not in ("Fix accepted", "Verified", "Merged", "Disputed"))
         self.dispute_btn.setEnabled(status not in ("Disputed", "Verified", "Merged"))
-        can_verify = status in ("Fix accepted", "PR open", "Merged")
+        if finding.details:  # live: re-check the scanned folder after you edit it
+            can_verify = status not in ("Verified", "Disputed", "Fixing")
+            self.verify_btn.setToolTip("Check the scanned folder again to see whether this finding is fixed."
+                                       if can_verify else "Already verified or disputed.")
+        else:
+            can_verify = status in ("Fix accepted", "PR open", "Merged")
+            self.verify_btn.setToolTip("Check that the fix resolved the finding (mocked on sample data)."
+                                       if can_verify else "Accept the fix first.")
         self.verify_btn.setEnabled(can_verify)
-        self.verify_btn.setToolTip("Check that the fix resolved the finding (mocked on sample data)." if can_verify
-                                   else "Accept the fix first.")
-        if finding.imported:  # a real finding: the mocked buttons would record a fix or a check that never happened
+        if finding.imported and not finding.details:  # the mocked buttons would record work that never happened
             for button in (self.accept_btn, self.verify_btn):
                 button.setEnabled(False)
                 button.setToolTip(self.NOT_CONNECTED)
@@ -3291,18 +3425,30 @@ class FindingPanel(QFrame):
     def _note(self, text):
         self.action_note.setText(text)
         self.action_note.setVisible(bool(text))
+        if self.finding.details:  # live: keep the note with the finding (it is saved in the history)
+            self.finding.details["note"] = text
 
     def _done(self):
         self.refresh()
         self.changed.emit()
         self.resized.emit()
 
+    def show_note(self, text):
+        self._note(text)
+        self.resized.emit()
+
     def _accept_fix(self):
+        if self.finding.details:
+            self.fix_requested.emit(self.finding)
+            return
         self.finding.status = "Fix accepted"
         self._note(self.FIX_ACCEPTED_NOTE)
         self._done()
 
     def _verify(self):
+        if self.finding.details:
+            self.verify_requested.emit(self.finding)
+            return
         self.finding.status = "Verified"
         self._note(self.VERIFIED_NOTE)
         self._done()
@@ -3383,159 +3529,6 @@ class StepBar(QWidget):
             p.drawText(rect, Qt.AlignCenter, metrics.elidedText(name, Qt.ElideRight, int(width) - 12))
 
 
-class LiveScanBar(QFrame):
-    """What shows above the findings while a live scan runs: the sonar, a phrase, the step, time and tokens."""
-    cancel_requested = pyqtSignal()
-    log_requested = pyqtSignal()
-    limit_changed = pyqtSignal(int)  # the token warning limit, 0 when off
-    LIMITS = (("Off", 0), ("250k", 250_000), ("500k", 500_000), ("1M", 1_000_000), ("2M", 2_000_000),
-              ("5M", 5_000_000))
-    DEFAULT_LIMIT = 1_000_000
-
-    def __init__(self):
-        super().__init__()
-        self.setObjectName("liveBar")
-        self.setStyleSheet("QFrame#liveBar { background: #0F1C31; border: 1px solid #1B2F4B; border-radius: 12px; }")
-        self.spinner = RadarSpinner(size=72)
-        self.phrase_label = QLabel()
-        self.phrase_label.setObjectName("phrase")
-        self.phrase_label.setWordWrap(True)
-        self.steps = StepBar()
-        self.stats = QLabel()
-        self.stats.setObjectName("muted")
-        self.stats.setWordWrap(True)
-        self.log_btn = QPushButton("Show log")
-        self.log_btn.setObjectName("link")
-        self.log_btn.setCursor(Qt.PointingHandCursor)
-        self.log_btn.clicked.connect(self.log_requested)
-        self.cancel_btn = QPushButton("Cancel")
-        self.cancel_btn.clicked.connect(self.cancel_requested)
-        # Token warning limit: can be changed while the scan runs.
-        self.limit_box = QComboBox()
-        for name, value in self.LIMITS:
-            self.limit_box.addItem(name, value)
-        self.limit_box.setCurrentIndex([v for _n, v in self.LIMITS].index(self.DEFAULT_LIMIT))
-        self.limit_box.setToolTip("Warn when the scan has used this many work tokens. The scan keeps running "
-                                  "until you choose to stop it.")
-        self.limit_box.currentIndexChanged.connect(lambda _i: self.limit_changed.emit(self.token_limit()))
-        limit_label = QLabel("Warn at")
-        limit_label.setObjectName("muted")
-
-        # The warning strip: an agent repeating itself, or the token limit passed.
-        self.alert = QFrame()
-        self.alert.setObjectName("loopAlert")
-        self.alert.setStyleSheet(
-            "QFrame#loopAlert { background: #2A2410; border: 1px solid #6B5A1F; border-radius: 6px; }"
-            "QFrame#loopAlert QLabel { color: #F5C451; background: transparent; font-weight: 600; }")
-        self.alert_label = QLabel()
-        self.alert_label.setWordWrap(True)
-        self.stop_btn = QPushButton("Stop scan")
-        self.stop_btn.setStyleSheet("color: #F5C451; border: 1px solid #6B5A1F; background: transparent;")
-        self.stop_btn.clicked.connect(self.cancel_requested)
-        self.keep_btn = QPushButton("Keep going")
-        self.keep_btn.setStyleSheet("background: transparent;")
-        self.keep_btn.clicked.connect(self.dismiss_alert)
-        alert_row = QHBoxLayout(self.alert)
-        alert_row.setContentsMargins(12, 8, 8, 8)
-        alert_row.setSpacing(8)
-        alert_row.addWidget(self.alert_label, 1)
-        alert_row.addWidget(self.stop_btn)
-        alert_row.addWidget(self.keep_btn)
-        self.alert.hide()
-        self.alerts_shown = 0
-        self._alert_texts = []
-
-        stats_row = QHBoxLayout()
-        stats_row.setSpacing(8)
-        stats_row.addWidget(self.stats, 1)
-        stats_row.addWidget(limit_label)
-        stats_row.addWidget(self.limit_box)
-        text = QVBoxLayout()
-        text.setSpacing(8)
-        text.addWidget(self.phrase_label)
-        text.addWidget(self.steps)
-        text.addLayout(stats_row)
-        buttons = QVBoxLayout()
-        buttons.addWidget(self.cancel_btn)
-        buttons.addWidget(self.log_btn)
-        buttons.addStretch()
-        row = QHBoxLayout()
-        row.setSpacing(16)
-        row.addWidget(self.spinner, 0, Qt.AlignTop)
-        row.addLayout(text, 1)
-        row.addLayout(buttons)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 12, 16, 12)
-        outer.setSpacing(10)
-        outer.addLayout(row)
-        outer.addWidget(self.alert)
-        self._clock = QTimer(self)
-        self._clock.timeout.connect(self._tick)
-        self._seconds = 0
-        self._step = 0
-        self._tokens = 0
-        self.hide()
-
-    @staticmethod
-    def clock(seconds):
-        hours, rest = divmod(int(seconds), 3600)
-        return f"{hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60}:{rest % 60:02d}"
-
-    def start(self):
-        self._seconds, self._step, self._tokens = 0, 0, 0
-        self.steps.set_step(0)
-        self.cancel_btn.setEnabled(True)
-        self.dismiss_alert()
-        self.alerts_shown = 0
-        self._refresh()
-        self._clock.start(1000)
-        self.show()
-
-    def stop(self):
-        self._clock.stop()
-        self.hide()
-
-    def is_running(self):
-        return self._clock.isActive()
-
-    def set_progress(self, step, tokens):
-        self._step, self._tokens = max(0, min(step, len(SCAN_PHASES) - 1)), tokens
-        self.steps.set_step(self._step)
-        self._refresh()
-
-    def set_phrase(self, text):
-        self.phrase_label.setText(text)
-
-    def token_limit(self):
-        return int(self.limit_box.currentData() or 0)
-
-    def show_alert(self, text):
-        """Show a warning with Stop scan and Keep going. Warnings that arrive together are listed together."""
-        self.alerts_shown += 1
-        if text not in self._alert_texts:
-            self._alert_texts.append(text)
-        self.alert_label.setText(chr(10).join(self._alert_texts))
-        self.stop_btn.setEnabled(self.cancel_btn.isEnabled())
-        self.alert.show()
-
-    def dismiss_alert(self):
-        self._alert_texts = []
-        self.alert.hide()
-
-    def set_cancelling(self):
-        self.stop_btn.setEnabled(False)
-        self.cancel_btn.setEnabled(False)
-        self.phrase_label.setText("Stopping the scan...")
-
-    def _tick(self):
-        self._seconds += 1
-        self._refresh()
-
-    def _refresh(self):
-        self.stats.setText(f"Step {self._step + 1} of {len(SCAN_PHASES)}: {SCAN_PHASES[self._step]}"
-                           f"   |   Time {self.clock(self._seconds)}   |   Tokens used {format_tokens(self._tokens)}")
-
-
 class ErrorBanner(QFrame):
     """A red message that stays until dismissed: why a live scan could not start or finish."""
 
@@ -3569,8 +3562,7 @@ class ScanPage(QWidget):
     back_requested = pyqtSignal()
     finding_changed = pyqtSignal(str, object)  # repo, finding: a decision or status changed
     agents_requested = pyqtSignal(str)  # run id: show this scan's agent activity
-    api_key_needed = pyqtSignal()  # a live scan needs a key: open the API settings
-    live_state_changed = pyqtSignal(bool)  # a live scan started (True) or ended (False)
+    live_view_changed = pyqtSignal(bool)  # the page started or stopped showing a real (live) scan
     SIDE_WIDTH = 300
     COLUMN_FIT = {0: (130, 100), 1: (130, 104), 3: (320, 160), 4: (140, 104)}
     SORT_FIELDS = ("id", "severity", "title", "location", "status")
@@ -3589,13 +3581,13 @@ class ScanPage(QWidget):
         self._sort_field = None  # None: worst severity first
         self._sort_order = Qt.AscendingOrder
         self._scan_repo = ""
+        self._shown_record = None  # the record open from history, if any
         self.state_loader = None  # fn(repo, findings): marks findings disputed in earlier sessions
         self.history_source = None  # fn(repo) -> [(label, open findings)]: the scan history behind the small chart
         self.activity_source = None  # fn(repo, finding id) -> [Event]: what happened to a finding
-        self.credentials_source = None  # fn(provider) -> {'api_key', 'base_url', ...}: the saved API settings
         self.confirm_live = self._ask_confirm_live  # fn(model, repo) -> bool: asked before any tokens are spent
-        self.live_options = {}  # claude (command), skills_dir, timeout: only tests and unusual setups set these
-        self._worker = None  # the running live scan, if any
+        self.settings_source = None  # fn(provider): {api_key, model_id, base_url} connected in the app, or {}
+        self.fix_connection_source = None  # fn(): verified Claude settings for Fix, or {}
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._next_line)
         self.phrase_timer = QTimer(self)
@@ -3605,24 +3597,39 @@ class ScanPage(QWidget):
         self._dim = None  # darkens the window behind it
         self._chart_repo = None
         self._phase = 0
+        self._live = None  # the LiveScan while a real scan or verify runs
+        self._verify_findings = []
+        self._live_model = ""
+        self._results_dir = ""  # results folder of the live scan on screen
+        self._live_stage = 0
+        self._live_started_at = None
+        self._live_timer = QTimer(self)
+        self._live_timer.timeout.connect(self._tick_live_timer)
 
         self.breadcrumb = Breadcrumb("Findings", "New scan")
         self.breadcrumb.back_clicked.connect(self.back_requested)
         self.banner = ResultBanner()
         self.error_banner = ErrorBanner()
-        self.live_bar = LiveScanBar()
-        self.live_bar.cancel_requested.connect(self.cancel_live)
-        self.live_bar.log_requested.connect(self._toggle_log)
+        self.alert_label = QLabel()  # a live scan that looks stuck, or is using a lot of tokens
+        self.alert_label.setWordWrap(True)
+        self.alert_label.setStyleSheet("background: #2A2410; border: 1px solid #6B5A1F; border-radius: 6px; "
+                                       "color: #F5C451; padding: 8px 12px;")
+        self.alert_label.hide()
 
         # Top row: repository, model, demo, scan
         self.repo = QLineEdit()
-        self.repo.setPlaceholderText("GitHub URL or local path")
+        self.repo.setPlaceholderText("GitHub URL or local folder")
+        # Recent repos: click the field to pick one of the last five, instead of pasting it again.
+        self.record_recent_repo = None
+        self._recent_completer = QCompleter([], self.repo)
+        self._recent_completer.setCaseSensitivity(Qt.CaseInsensitive)
+        self._recent_completer.setCompletionMode(QCompleter.UnfilteredPopupCompletion)
+        self.repo.setCompleter(self._recent_completer)
+        self.repo.installEventFilter(self)
         self.model_box = QComboBox()
-        self.model_box.addItems(list(MODEL_IDS) + [f"{m} (not available yet)" for m in DISABLED_MODELS])
-        for i in range(len(MODEL_IDS), self.model_box.count()):
-            self.model_box.model().item(i).setEnabled(False)
-        self.model_box.setToolTip("Model used for the scan. Greyed-out models are not available yet.")
-        self.repo.setToolTip("Repository to scan: a GitHub address (owner/name or a URL) or a folder on this computer. "
+        self.model_box.addItems(list(MODEL_IDS))
+        self.model_box.setToolTip("Model used for the scan.")
+        self.repo.setToolTip("Repository to scan: a GitHub URL (cloned first) or a local folder. "
                              "Not used in demo mode.")
         self.demo = QCheckBox("Demo")
         self.demo.setToolTip("Replay sample data. No API key, network or Claude access needed. "
@@ -3636,9 +3643,25 @@ class ScanPage(QWidget):
         self.browse_btn.setMenu(browse_menu)
         self.browse_btn.setStyleSheet("padding: 6px 30px 6px 16px;")  # room for the menu arrow
         self.scan_btn = QPushButton("Scan")
-        self.scan_btn.setToolTip("Hunt: look for exploitable vulnerabilities.")
+        self.scan_btn.setToolTip("Hunt: look for exploitable vulnerabilities. "
+                                 "With Demo unchecked this runs a real read-only scan.")
         self.scan_btn.setObjectName("primary")
         self.scan_btn.clicked.connect(self.start_scan)
+        self.link_pr_btn = QPushButton("Link PR…")
+        self.link_pr_btn.setToolTip("Connect a pull request from an earlier fix session to this scan's findings.")
+        self.link_pr_btn.clicked.connect(self._link_pr)
+        self.link_pr_btn.hide()
+        self.clean_fix_btn = QPushButton("Clean up fix files")
+        self.clean_fix_btn.setToolTip("Delete the fix sessions' working folder (.vulnhunter-fix) in the scanned "
+                                      "folder. Pull requests are not affected.")
+        self.clean_fix_btn.clicked.connect(self._clean_fix_files)
+        self.clean_fix_btn.hide()
+        self._pr_checker = None
+        self.pr_banner = PullRequestBanner()
+        self.pr_banner.open_requested.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
+        self.pr_banner.checkout_requested.connect(self._checkout_pr)
+        self.pr_banner.verify_requested.connect(self._verify_pr)
+        self._fix_sessions = {}  # scanned folder -> its running FixSession (one at a time per folder)
 
         top = QHBoxLayout()
         top.setSpacing(8)
@@ -3646,7 +3669,32 @@ class ScanPage(QWidget):
         top.addWidget(self.browse_btn)
         top.addWidget(self.model_box)
         top.addWidget(self.demo)
+        top.addWidget(self.link_pr_btn)
+        top.addWidget(self.clean_fix_btn)
         top.addWidget(self.scan_btn)
+
+        # Inline live-scan status: stage, indeterminate progress and elapsed
+        # time, in the page itself. No popup, and the page stays usable while a scan runs.
+        self._live_status = QFrame()
+        self._live_status.setObjectName("card")
+        self._live_stage_label = QLabel("Ready")
+        self._live_stage_label.setObjectName("muted")
+        self._live_progress = QProgressBar()
+        self._live_progress.setRange(0, 0)  # indeterminate: a live scan reports no total
+        self._live_progress.setTextVisible(False)
+        self._live_progress.setMaximumHeight(8)
+        self._live_progress.setStyleSheet(
+            "QProgressBar { border: 1px solid #223A5A; border-radius: 4px; background: #0F1C31; }"
+            "QProgressBar::chunk { background: #38BDF8; border-radius: 4px; }")
+        self._live_elapsed_label = QLabel("0:00")
+        self._live_elapsed_label.setObjectName("muted")
+        status_row = QHBoxLayout(self._live_status)
+        status_row.setContentsMargins(12, 8, 12, 8)
+        status_row.setSpacing(12)
+        status_row.addWidget(self._live_stage_label)
+        status_row.addWidget(self._live_progress, 1)
+        status_row.addWidget(self._live_elapsed_label)
+        self._live_status.hide()
 
         # Findings table: click a row to open its details underneath, click again to close.
         self.table = make_table(["ID", "Severity", "Finding", "Location", "Status"], sortable=range(5))
@@ -3720,9 +3768,11 @@ class ScanPage(QWidget):
         layout.setSpacing(12)
         layout.addWidget(self.breadcrumb)
         layout.addWidget(self.banner)
+        layout.addWidget(self.pr_banner)
         layout.addWidget(self.error_banner)
         layout.addLayout(top)
-        layout.addWidget(self.live_bar)
+        layout.addWidget(self._live_status)
+        layout.addWidget(self.alert_label)
         layout.addLayout(body, 1)
         self.agents_link = QPushButton("Agent activity")
         self.agents_link.setObjectName("link")
@@ -3741,16 +3791,21 @@ class ScanPage(QWidget):
 
     # Page states
     def reset(self):
-        """Blank page for a new scan. A running live scan is left alone."""
-        if self.live_running():
-            return
+        """Blank page for a new scan."""
+        self._drop_live()
         self.timer.stop()
+        self._live_timer.stop()
+        self._live_started_at = None
+        self._live_status.hide()
         self._close_progress()
         self.banner.hide()
         self.error_banner.hide()
         self._set_inputs_editable(True)
         self.repo.clear()
         self.demo.setChecked(True)
+        self.repo_chart_card.show()
+        self._results_dir = ""
+        self._refresh_pr_banner()
         self._fill_table([])
         self._set_repo_chart(None)
         self.output.clear()
@@ -3760,13 +3815,17 @@ class ScanPage(QWidget):
         self.breadcrumb.set_current("New scan")
 
     def show_record(self, record):
-        """Read-only view of a past scan. While a live scan runs, the page keeps showing that scan."""
-        if self.live_running():
-            return
+        """Read-only view of a past scan."""
+        self._drop_live()
         self.error_banner.hide()
+        self.alert_label.hide()
         self.timer.stop()
+        self._live_timer.stop()
+        self._live_started_at = None
+        self._live_status.hide()
         self._close_progress()
         self.banner.hide()
+        self._shown_record = record
         self.repo.setText(record.repo)
         self._scan_repo = record.repo
         self._run_id = record.run_id
@@ -3774,6 +3833,9 @@ class ScanPage(QWidget):
         self.demo.setChecked(record.mode == "Demo")
         self._fill_table(record.findings)
         self._set_repo_chart(record.repo)
+        self._results_dir, self._live_model = record.results_dir, record.model
+        self._refresh_pr_banner()
+        self._check_pr_states()
         self.output.setPlainText("\n".join(record.output))
         if record.mode == "Imported":
             warnings = sum(line.startswith("Warning:") for line in record.output)
@@ -3781,6 +3843,16 @@ class ScanPage(QWidget):
                                       f"{warnings} warning{'s' * (warnings != 1)} (see scan log)" if warnings else "")
         self.breadcrumb.set_current(record.repo)
         self._set_inputs_editable(False)
+
+    def refresh_recent_repos(self, repos):
+        """Replace the repo-field suggestions with the recent repos, newest first."""
+        self._recent_completer.setModel(QStringListModel(list(repos or [])))
+
+    def eventFilter(self, obj, event):
+        if obj is self.repo and event.type() in (QEvent.FocusIn, QEvent.MouseButtonPress):
+            if self._recent_completer.model().rowCount() > 0:
+                self._recent_completer.complete()
+        return super().eventFilter(obj, event)
 
     def _toggle_log(self):
         show = self.output.isHidden()
@@ -3856,6 +3928,10 @@ class ScanPage(QWidget):
         self.panel = FindingPanel(finding)
         self._show_history()
         self.panel.changed.connect(self._panel_changed)
+        self.panel.verify_requested.connect(self._start_verify)
+        if self.panel.saved_note:
+            self.panel.show_note(self.panel.saved_note)
+        self.panel.fix_requested.connect(self._start_fix)
         self.panel.resized.connect(self._panel_resized)
         row = index + 1
         self.table.insertRow(row)
@@ -3923,8 +3999,8 @@ class ScanPage(QWidget):
             return
         index = self._rows.index(finding)
         self.table.item(index, 4).setText(finding.status)
-        for column in range(self.table.columnCount()):
-            style_finding_item(self.table.item(index, column), finding, column)
+        self._repaint_row(index, finding)
+        self.tracker.update_counts(self._findings)
         self.finding_changed.emit(self._scan_repo, finding)
         self._show_history()  # the window has logged the decision by now
         self._size_detail()
@@ -3966,6 +4042,13 @@ class ScanPage(QWidget):
         self.demo.setChecked(False)  # a folder only makes sense for a real scan
         self.repo.setText(folder)
 
+    def _repaint_row(self, row, finding):
+        """Recolour a row after its status changed (open and closed findings look different)."""
+        for col in range(self.table.columnCount()):
+            item = self.table.item(row, col)
+            if item is not None:
+                style_finding_item(item, finding, col)
+
     def _set_inputs_editable(self, editable):
         self.repo.setReadOnly(not editable)
         self.browse_btn.setEnabled(editable)
@@ -3973,18 +4056,55 @@ class ScanPage(QWidget):
         self.demo.setEnabled(editable)
         self.scan_btn.setEnabled(editable)
 
-    def start_scan(self):
-        if self.live_running():
+    # Inline live-scan status: stage, progress bar and elapsed timer. The demo replay
+    # keeps its own popup and never touches this; the live scan popup stays as well.
+    def _live_status_start(self):
+        from gui.live_scan import LIVE_STAGE_NAMES
+
+        self._live_stage = 0
+        self._live_started_at = time.monotonic()
+        self._live_stage_label.setText(f"{LIVE_STAGE_NAMES[0]}...")
+        self._live_elapsed_label.setText("0:00")
+        self._live_progress.show()
+        self._live_status.show()
+        self._live_timer.start(1000)
+
+    def _tick_live_timer(self):
+        from gui.live_scan import format_elapsed
+
+        if self._live_started_at is None:
             return
+        self._live_elapsed_label.setText(format_elapsed(time.monotonic() - self._live_started_at))
+
+    def _live_status_finish(self, ok, message=""):
+        from gui.live_scan import format_elapsed
+
+        self._live_timer.stop()
+        if self._live_started_at is not None:
+            self._live_elapsed_label.setText(
+                format_elapsed(time.monotonic() - self._live_started_at))
+        self._live_progress.hide()
+        if ok:
+            self._live_stage_label.setText("Done")
+        elif "stopped" in (message or "").lower():
+            self._live_stage_label.setText("Stopped")
+        else:
+            self._live_stage_label.setText("Failed")
+        # The status stays visible, so the total time stays readable until the next scan.
+
+    # Scan
+    def start_scan(self):
         self.error_banner.hide()
+        self.alert_label.hide()
         if not self.demo.isChecked():
-            self._start_live_scan()
+            self._start_live()
             return
 
         # Demo: replay sample data
         self.banner.hide()
         self._fill_table([])
         self._set_repo_chart(None)
+        self.repo_chart_card.show()
         self.output.clear()
         self.scan_btn.setEnabled(False)
         self._line_index = 0
@@ -3995,9 +4115,9 @@ class ScanPage(QWidget):
         self.timer.start(self.REPLAY_INTERVAL_MS)
         self.phrase_timer.start(self.PHRASE_INTERVAL_MS)
 
-    # Live scan: the real VulnHunter, run through Claude Code on a background thread
+    # Live scan helpers
     def live_running(self):
-        return self._worker is not None
+        return self._live is not None
 
     def _ask_confirm_live(self, model, repo):
         answer = QMessageBox.question(
@@ -4007,116 +4127,10 @@ class ScanPage(QWidget):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         return answer == QMessageBox.Yes
 
-    def _start_live_scan(self):
-        label = self.model_box.currentText()
-        provider = live_scan.PROVIDER_FOR_MODEL.get(label)
-        credentials = dict(self.credentials_source(provider)) if (self.credentials_source and provider) else {}
-        credentials["provider"] = provider
-        options = self.live_options
-        try:
-            live_scan.check_ready(provider, credentials.get("api_key", ""), options.get("claude"), options.get("skills_dir"))
-            target = live_scan.resolve_target(self.repo.text())
-        except live_scan.LiveScanError as error:
-            self.error_banner.show_message(str(error))
-            if provider and not (credentials.get("api_key") or "").strip():
-                self.api_key_needed.emit()
-            return
-        if not self.confirm_live(label, target.label):
-            return
-        self.banner.hide()
-        self._fill_table([])
-        self._set_repo_chart(None)
-        self.output.clear()
-        self.agents_link.hide()
-        self._scan_repo = target.label
-        self.breadcrumb.set_current(target.label)
-        self._set_inputs_editable(False)
-        self._phase = 0
-        self.phrases = PhraseRotator()
-        self.live_bar.set_phrase(self.phrases.next(0))
-        self.live_bar.start()
-        self.phrase_timer.start(self.PHRASE_INTERVAL_MS)
-        worker = ScanWorker(self.repo.text().strip(), label, credentials, claude=options.get("claude"),
-                            skills_dir=options.get("skills_dir"),
-                            timeout=options.get("timeout", live_scan.DEFAULT_TIMEOUT),
-                            token_limit=self.live_bar.token_limit(), parent=self)
-        worker.line.connect(self._live_line)
-        worker.loop_warning.connect(self.live_bar.show_alert)
-        worker.budget_reached.connect(self._live_budget)
-        self.live_bar.limit_changed.connect(worker.set_token_limit)
-        worker.progress.connect(self._live_progress)
-        worker.done.connect(self._live_done)
-        worker.failed.connect(self._live_failed)
-        worker.cancelled.connect(self._live_cancelled)
-        self._worker = worker
-        self.live_state_changed.emit(True)
-        worker.start()
-
-    def _live_budget(self, tokens):
-        limit = self.live_bar.limit_box.currentText()  # as it reads in the box: 1M, 500k
-        text = (f"This scan has used {format_tokens(tokens)} work tokens, past your {limit} warning limit. "
-                "It is still running.")
+    def _live_alert(self, text):
+        self.alert_label.setText(text)
+        self.alert_label.show()
         self.output.appendPlainText(f"Warning: {text}")
-        self.live_bar.show_alert(text)
-
-    def _live_line(self, line):
-        self.output.appendPlainText(line)
-
-    def _live_progress(self, step, tokens):
-        if step != self._phase:
-            self._phase = step
-            self.live_bar.set_phrase(self.phrases.next(step))
-        self.live_bar.set_progress(step, tokens)
-
-    def cancel_live(self):
-        if self._worker is not None:
-            self._worker.cancel()
-            self.live_bar.set_cancelling()
-
-    def shutdown(self, wait_ms=8000):
-        """Stop a running live scan and wait for its thread (the window is closing)."""
-        worker = self._worker
-        if worker is not None:
-            worker.cancel()
-            worker.wait(wait_ms)
-
-    def _end_live(self):
-        worker, self._worker = self._worker, None
-        self.phrase_timer.stop()
-        self.live_bar.stop()
-        self._set_inputs_editable(True)
-        if worker is not None:
-            try:
-                self.live_bar.limit_changed.disconnect(worker.set_token_limit)
-            except TypeError:
-                pass
-            worker.wait(2000)
-            worker.deleteLater()
-        self.live_state_changed.emit(False)
-
-    def _live_done(self, record):
-        self._end_live()
-        findings = record.findings
-        if self.state_loader is not None:
-            self.state_loader(record.repo, findings)
-        self._scan_repo = record.repo
-        self._run_id = record.run_id
-        self.agents_link.setVisible(bool(record.logs))
-        self._fill_table(findings)
-        self.breadcrumb.set_current(record.repo)
-        self.finished.emit(record)
-        self._set_repo_chart(record.repo)
-        self.banner.show_findings(findings, "live scan")
-
-    def _live_failed(self, message):
-        self._end_live()
-        self.output.appendPlainText(message)
-        self.error_banner.show_message(message)
-
-    def _live_cancelled(self):
-        self._end_live()
-        self.output.appendPlainText("Scan cancelled.")
-        self.error_banner.show_message("The scan was cancelled. Nothing was added to your scans.")
 
     # Scanning popup
     REPLAY_INTERVAL_MS = 300
@@ -4149,11 +4163,18 @@ class ScanPage(QWidget):
     def _rotate_phrase(self):
         if self.progress is not None:
             self.progress.set_phrase(self.phrases.next(self._phase))
-        elif self.live_running():
-            self.live_bar.set_phrase(self.phrases.next(self._phase))
 
     def _cancel_scan(self):
         """The user cancelled the scanning popup (a demo replay just stops)."""
+        if self._live is not None and self._live.is_running():
+            self.phrase_timer.stop()
+            self._remove_dim()
+            dialog, self.progress = self.progress, None
+            if dialog is not None:
+                dialog.deleteLater()
+            self._on_live_line("Stopping the scan...")
+            self._live.stop()
+            return
         self.timer.stop()
         self.phrase_timer.stop()
         self._remove_dim()
@@ -4163,6 +4184,455 @@ class ScanPage(QWidget):
         self._fill_table([])
         self.output.setPlainText("Scan cancelled.")
         self.scan_btn.setEnabled(True)
+
+    # Live scan
+    def _show_log(self):
+        if self.output.isHidden():
+            self._toggle_log()
+
+    def _connection_for(self, provider):
+        return self.settings_source(provider) if self.settings_source is not None else {}
+
+    def _fix_connection(self):
+        """Verified Claude settings for Fix, or {}.
+
+        Fix always runs on Claude Opus, whatever model scanned the repo: the
+        /vulnhunter-fix skill's Step 0 gate stops any non-Opus model. This
+        reads the Claude key verified this session, even while DeepSeek is
+        the connected scan provider.
+        """
+        return self.fix_connection_source() if self.fix_connection_source is not None else {}
+
+    def _start_live(self):
+        target = self.repo.text().strip()
+        self.banner.hide()
+        self._fill_table([])
+        self._set_repo_chart(None)
+        self.output.clear()
+        self._show_log()
+        if not target:
+            self.output.appendPlainText("Enter a GitHub URL or pick a folder to scan.")
+            return
+        if not is_repo_url(target):
+            old = prior_results(target)
+            if old and QMessageBox.question(
+                    self, "Earlier results found",
+                    f"This folder already has {len(old)} VulnHunter results folder"
+                    f"{'s' if len(old) != 1 else ''}. A new scan could read them. Scan anyway?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+        if not self.confirm_live(self.model_box.currentText(), target):
+            self._set_repo_chart(None)
+            return
+        self._live_model = self.model_box.currentText()
+        try:
+            provider = provider_for_label(self._live_model)
+        except ValueError as e:
+            self.output.appendPlainText(str(e))
+            return
+        self._run_output = []
+        self._phase = 0
+        self.phrases = PhraseRotator()
+        self._set_inputs_editable(False)
+        live = LiveScan(self)
+        live.line.connect(self._on_live_line)
+        live.phase.connect(self._on_live_phase)
+        live.finished.connect(self._on_live_finished)
+        live.failed.connect(self._on_live_failed)
+        live.alert.connect(self._live_alert)
+        self._live = live
+        self.live_view_changed.emit(True)
+        self._open_progress()
+        self.progress.set_live(self._confirm_stop)
+        self.phrase_timer.start(self.PHRASE_INTERVAL_MS)
+        conn = self._connection_for(provider)
+        self._live_status_start()
+        live.start(target, provider, conn.get("api_key", ""), conn.get("model_id", ""), conn.get("base_url", ""))
+
+    def _confirm_stop(self):
+        return QMessageBox.question(
+            self.progress or self, "Stop scan", "Stop the scan? Its progress so far is lost.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
+    def _drop_live(self):
+        """Forget a running live scan (its signals are ignored) and stop it."""
+        if self._live is not None:
+            live, self._live = self._live, None
+            live.blockSignals(True)
+            if live.is_running():
+                live.stop()
+
+    def _on_live_line(self, text):
+        self.output.appendPlainText(text)
+        self._run_output.append(text)
+        if self.progress is not None:
+            self.progress.set_detail(text)
+        stage = stage_for_line(text, self._live_stage)
+        if stage != self._live_stage:
+            self._live_stage = stage
+            self._live_stage_label.setText(f"{LIVE_STAGE_NAMES[stage]}...")
+
+    def _on_live_phase(self, phase):
+        self._phase = phase
+        if self.progress is not None:
+            self.progress.set_phase(phase)
+            self.progress.set_phrase(self.phrases.next(phase))
+        if 0 <= phase < len(LIVE_STAGE_NAMES):
+            self._live_stage = phase
+            self._live_stage_label.setText(f"{LIVE_STAGE_NAMES[phase]}...")
+
+    def _on_live_finished(self, report, tokens, duration):
+        self._close_progress()
+        self._live_status_finish(report.complete, report.note)
+        cost = getattr(self._live, "cost_usd", None)
+        self._live = None
+        self._set_inputs_editable(True)
+        if not report.complete:
+            self._on_live_line(report.note)
+            return
+        record = to_record(report, self._live_model, self._run_output, tokens, duration)
+        record.cost_usd = cost
+        self._results_dir = record.results_dir
+        findings = record.findings
+        self._scan_repo = record.repo
+        if self.state_loader is not None:
+            self.state_loader(record.repo, findings)
+        self._fill_table(findings)
+        self.breadcrumb.set_current(record.repo)
+        self.finished.emit(record)
+        self._set_repo_chart(record.repo)
+        self.banner.show_findings(findings, "live scan")
+
+    def _start_verify(self, finding):
+        self._run_verify([finding])
+
+    # Pull requests from fix sessions
+    def _repo_dir(self):
+        return Path(self._results_dir).parent if self._results_dir else None
+
+    def _pr_findings(self, url):
+        return [f for f in self._findings if f.details.get("pr_url") == url and f.status == "PR open"]
+
+    def showing_live(self):
+        """True while the page shows a live scan's results, or a live scan is running."""
+        return bool(self._results_dir) or (self._live is not None and not self.demo.isChecked())
+
+    def _refresh_pr_banner(self):
+        self.live_view_changed.emit(self.showing_live())
+        repo = self._repo_dir()
+        self.link_pr_btn.setVisible(repo is not None)
+        session = self._fix_sessions.get(str(repo)) if repo is not None else None
+        self.clean_fix_btn.setVisible(
+            repo is not None and (repo / ".vulnhunter-fix").is_dir()
+            and not any(f.status in ("PR open", "Fixing") for f in self._findings)
+            and not (session is not None and session.is_running()))
+        prs = {}
+        for f in self._findings:  # every PR, with all the findings it fixes
+            url = f.details.get("pr_url")
+            if url:
+                pr = prs.setdefault(url, {"url": url, "number": f.details.get("pr_number") or pr_number(url),
+                                          "branch": f.details.get("pr_branch", ""), "ids": [], "open_ids": []})
+                pr["ids"].append(f.id)
+                if f.status == "PR open":
+                    pr["open_ids"].append(f.id)
+        prs = {url: pr for url, pr in prs.items() if pr["open_ids"]}  # a PR leaves the bar once all are verified
+        branch = current_branch(repo) if prs and repo is not None and repo.is_dir() else ""
+        for pr in prs.values():
+            pr["checked_out"] = bool(pr["branch"]) and pr["branch"] == branch
+        self.pr_banner.set_prs(list(prs.values()))
+
+    def _mark_pr(self, findings, url, number, branch):
+        """These findings are fixed in one pull request: status PR open, with the PR in their details and note."""
+        ids = [f.id for f in findings]
+        for f in findings:
+            if f.status in ("Verified", "Disputed"):
+                continue
+            f.details.update(pr_url=url, pr_number=number, pr_branch=branch)
+            others = [i for i in ids if i != f.id]
+            together = f" together with {', '.join(others)}" if others else ""
+            self._update_finding(f, "PR open", f"In pull request #{number}{together}: {url}. Use Check out the fix, "
+                                               "then Verify, in the pull request bar above.")
+
+    def _checkout_pr(self, url):
+        findings = self._pr_findings(url)
+        repo = self._repo_dir()
+        if not findings or repo is None:
+            return
+        number, branch = findings[0].details.get("pr_number") or pr_number(url), findings[0].details.get("pr_branch", "")
+        if QMessageBox.question(
+                self, "Check out the fix",
+                f"This checks out pull request #{number} (branch {branch or '?'}) in {repo}, so Verify can check the "
+                "fixed code.\n\nThe fix session's leftover worktree for that branch is removed first; its work is "
+                "already in the pull request. Continue?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
+            return
+        self._checkout_pr_now(url, findings)
+
+    def _verify_pr(self, url):
+        findings = self._pr_findings(url)
+        if not findings:
+            return
+        row = self.pr_banner.rows.get(url)
+        if row is not None and row["checkout_btn"].isVisibleTo(self.pr_banner):  # not checked out
+            box = QMessageBox(QMessageBox.Question, "Verify",
+                              "This pull request is not checked out in the scanned folder, so Verify would check "
+                              "the old code and most likely say NOT_FIXED. Check it out first?", parent=self)
+            checkout = box.addButton("Check out, then verify", QMessageBox.AcceptRole)
+            anyway = box.addButton("Verify anyway", QMessageBox.DestructiveRole)
+            box.addButton(QMessageBox.Cancel)
+            box.exec_()
+            if box.clickedButton() is checkout:
+                if not self._checkout_pr_now(url, findings):
+                    return
+            elif box.clickedButton() is not anyway:
+                return
+        self._run_verify(findings)
+
+    def _checkout_pr_now(self, url, findings):
+        """Check out without asking again (the user just chose to). True when it worked."""
+        repo = self._repo_dir()
+        number, branch = findings[0].details.get("pr_number") or pr_number(url), findings[0].details.get("pr_branch", "")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            error = checkout_pull_request(repo, number, branch)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if error:
+            QMessageBox.warning(self, "Check out the fix", error)
+        else:
+            self.output.appendPlainText(f"Checked out pull request #{number} ({branch}) in {repo}.")
+        self._refresh_pr_banner()
+        return not error
+
+    def _check_pr_states(self):
+        """Ask GitHub (in the background) whether this scan's pull requests were merged or closed."""
+        repo = self._repo_dir()
+        urls = sorted({f.details.get("pr_url") for f in self._findings
+                       if f.details.get("pr_url") and f.status in ("PR open", "Verified")})
+        if repo is None or not urls or not repo.is_dir():
+            return
+        checker = PrStateChecker(repo, urls, self)  # owned by the page, so the quit hook below stays valid
+        checker.done.connect(lambda states, r=self._results_dir: self._apply_pr_states(r, states))
+        QApplication.instance().aboutToQuit.connect(lambda c=checker: c.wait(5000))  # never quit mid-check
+        self._pr_checker = checker
+        checker.start()
+
+    def _apply_pr_states(self, results_dir, states):
+        """Merged pull requests close their findings; one closed without merging reopens its PR open findings."""
+        if results_dir != self._results_dir:  # another scan is on screen now
+            return
+        for f in list(self._findings):
+            url = f.details.get("pr_url")
+            state = states.get(url)
+            if not state:
+                continue
+            f.details["pr_state"] = state
+            number = f.details.get("pr_number") or pr_number(url)
+            if state == "MERGED" and f.status in ("PR open", "Verified"):
+                self._update_finding(f, "Merged", f"Pull request #{number} was merged: {url}.")
+            elif state == "CLOSED" and f.status == "PR open":
+                self._update_finding(f, "Open", f"Pull request #{number} was closed without merging: {url}.")
+
+    def _clean_fix_files(self):
+        repo = self._repo_dir()
+        if repo is None:
+            return
+        folder = repo / ".vulnhunter-fix"
+        if QMessageBox.question(
+                self, "Clean up fix files",
+                f"Delete {folder}?\n\nIt holds the fix sessions' evidence, results and working copies. Pull "
+                "requests and your code are not affected, but Link PR… can no longer find those sessions.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        error = clean_fix_files(repo)
+        if error:
+            QMessageBox.warning(self, "Clean up fix files", error)
+        else:
+            self.output.appendPlainText(f"Deleted {folder}.")
+        self._refresh_pr_banner()
+
+    def _link_pr(self):
+        """Connect a pull request from an earlier fix session (by number or URL) to this scan's findings."""
+        repo = self._repo_dir()
+        if repo is None:
+            return
+        text, ok = QInputDialog.getText(self, "Link pull request", "Pull request number or URL from a fix session:")
+        if not ok or not text.strip():
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            info = pr_info(repo, text.strip())
+        finally:
+            QApplication.restoreOverrideCursor()
+        if isinstance(info, str):
+            QMessageBox.warning(self, "Link pull request", info)
+            return
+        ids = {r["id"] for r in fix_results(repo) if r["branch"] == info["branch"]}
+        covered = [f for f in self._findings if f.id in ids]
+        if not covered:
+            QMessageBox.warning(self, "Link pull request",
+                                f"No fix-session results for branch {info['branch']} were found in "
+                                f"{repo / '.vulnhunter-fix'}, so the findings this pull request covers are unknown.")
+            return
+        self._mark_pr(covered, info["url"], info["number"], info["branch"])
+
+    def _run_verify(self, findings):
+        """Run /vulnhunt-fix-verify for live findings on the folder that was scanned (one run for all of them)."""
+        if not findings:
+            return
+        results = Path(self._results_dir) if self._results_dir else None
+        if results is None or not results.is_dir():
+            for finding in findings:
+                self._update_finding(finding, None, "Verify: INCONCLUSIVE. The scan's results folder is gone, "
+                                                    "so it cannot be verified.")
+            return
+        provider = provider_for_label(self._live_model)
+        conn = self._connection_for(provider)
+        self._verify_findings = list(findings)
+        ids = [f.id for f in findings]
+        self._phase = 2  # Verification
+        self.phrases = PhraseRotator()
+        live = LiveScan(self)
+        live.line.connect(self._on_live_line)
+        live.verified.connect(self._on_verified)
+        live.failed.connect(self._on_verify_failed)
+        self._live = live
+        self._show_log()
+        self._open_progress()
+        self.progress.set_live(self._confirm_stop)
+        self.progress.note.setText(f"Verifying {', '.join(ids)}, read-only. This can take a few minutes.")
+        self.phrase_timer.start(self.PHRASE_INTERVAL_MS)
+        live.start_verify(str(results.parent), str(results), ids, provider,
+                          conn.get("api_key", ""), conn.get("model_id", ""), conn.get("base_url", ""))
+
+    def _start_fix(self, finding):
+        """Open an interactive /vulnhunter-fix session (in-place) for one live finding."""
+        results = Path(self._results_dir) if self._results_dir else None
+        if results is None or not results.is_dir():
+            self.panel.show_note("The scan's results folder is gone, so this finding cannot be fixed from here.")
+            return
+        repo = results.parent
+        _branch, origin = scan_metadata(repo)
+        if not origin.startswith("https://github.com/"):
+            self.panel.show_note("In-place fixing needs the repo on GitHub: add an origin remote you can push to "
+                                 "(for example: gh repo create --private --source . --push).")
+            return
+        running = self._fix_sessions.get(str(repo))
+        if running is not None and running.is_running():
+            running.raise_()
+            running.activateWindow()
+            self.panel.show_note("A fix session is already running for this folder. Finish it first.")
+            return
+        missing = fix_prerequisites()
+        if missing:
+            self.panel.show_note(missing)
+            return
+        conn = self._fix_connection()
+        if not conn.get("api_key"):
+            # Checked before the Yes dialog, not as a silent note after it:
+            # Fix runs on Claude Opus whatever model scanned the repo, and
+            # a DeepSeek scan leaves no Claude key connected for it.
+            self.panel.show_note("Fix runs on Claude Opus. Connect Claude in the API settings first, "
+                                 "then try Accept fix again.")
+            QMessageBox.warning(self, "Connect Claude to fix",
+                                "Fix runs on Claude Opus, whatever model scanned this repo. "
+                                "Connect Claude in the API settings first, then try Accept fix again.")
+            return
+        if QMessageBox.question(
+                self, "Fix with /vulnhunter-fix",
+                f"This runs /vulnhunter-fix in {repo}.\n\nIt asks you questions in a Fix session window, "
+                "writes tests, changes code, runs commands (all shown in the log) and opens a pull request. "
+                "When it asks which findings to fix, every finding you check is fixed together in one pull "
+                "request.\n\nFix runs on Claude Opus, whatever model scanned the repo.\n\n"
+                "Only do this for code you trust. Continue?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        session = FixSession(self.window(), repo, results, finding.id, "claude", conn)
+        ctx = self._fix_context(finding)
+        session.selected.connect(lambda ids, c=ctx: self._on_fix_selected(c, ids))
+        session.ended.connect(lambda pr, ids, c=ctx: self._on_fix_ended(c, pr, ids))
+        error = session.start()
+        if error:
+            self.panel.show_note(error)
+            session.deleteLater()
+            return
+        self._fix_sessions[ctx["repo"]] = session
+        session.show()
+        self.panel.show_note("Fix session running in its own window. The findings you pick there show as Fixing.")
+
+    def _fix_context(self, finding):
+        """What a fix session's events apply to: its scan's findings (even if another scan is on screen later)."""
+        repo = self._repo_dir()
+        return {"finding": finding, "scan": list(self._findings), "previous": {}, "repo": str(repo) if repo else ""}
+
+    def _on_fix_selected(self, ctx, ids):
+        """Findings picked on the session's question card are being fixed now (one pull request)."""
+        for f in ctx["scan"]:
+            if f.id in ids and f.status not in ("Verified", "Disputed", "PR open", "Fixing"):
+                ctx["previous"][f.id] = f.status
+                others = [i for i in ids if i != f.id]
+                together = f" together with {', '.join(others)} (one pull request)" if others else ""
+                self._update_finding(f, "Fixing", f"Being fixed in a fix session{together}.")
+
+    def _on_fix_ended(self, ctx, pr_url, fixed_ids):
+        """Findings the pull request covers become PR open; others picked for the session go back as they were."""
+        self._fix_sessions.pop(ctx["repo"], None)
+        scan, previous = ctx["scan"], ctx["previous"]
+        covered = []
+        if pr_url:
+            covered = ([f for f in scan if f.id in fixed_ids] or [f for f in scan if f.id in previous]
+                       or [ctx["finding"]])
+            branches = {r["id"]: r["branch"] for r in fix_results(ctx["repo"])} if ctx["repo"] else {}
+            branch = next((branches[f.id] for f in covered if branches.get(f.id)), "")
+            self._mark_pr(covered, pr_url, pr_number(pr_url), branch)
+        for f in scan:
+            if f.id in previous and all(f is not c for c in covered):
+                self._update_finding(f, previous[f.id], "The fix session ended without a pull request for this finding.")
+        if not pr_url and ctx["finding"].id not in previous:
+            self._update_finding(ctx["finding"], None, "Fix session ended without a pull request.")
+
+    def _on_verified(self, verdicts):
+        self._close_progress()
+        self._live = None
+        for finding in self._verify_findings:
+            verdict, rationale = verdicts.get(finding.id, ("INCONCLUSIVE", "No verdict was written for this finding."))
+            status = {"FIXED": "Verified", "NOT_FIXED": "Open", "PARTIAL": "Open"}.get(verdict)
+            self._update_finding(finding, status, f"Verify: {verdict}. {rationale}".strip())
+
+    def _on_verify_failed(self, message):
+        self._close_progress()
+        self._live = None
+        self._on_live_line(message)
+        for finding in self._verify_findings:
+            self._update_finding(finding, None, f"Verify: INCONCLUSIVE. {message}".strip())
+
+    def _update_finding(self, finding, status, note):
+        """Change a live finding's status (None keeps it) and note: table row, open panel and saved history."""
+        if status:
+            finding.status = status
+        finding.details["note"] = note
+        index = next((i for i, f in enumerate(self._rows) if f is finding), None)  # same object, not equal fields
+        if index is not None:
+            row = index + 1 if self._detail_row is not None and index >= self._detail_row else index
+            item = self.table.item(row, 4)
+            if item is not None:
+                item.setText(finding.status)
+                self._repaint_row(row, finding)
+        self.tracker.update_counts(self._findings)
+        if self.panel is not None and self.panel.finding is finding:
+            self.panel.refresh()
+            self.panel.show_note(note)
+        self.finding_changed.emit(self._scan_repo, finding)
+        self._refresh_pr_banner()
+
+    def _on_live_failed(self, message):
+        self._close_progress()
+        self._live_status_finish(False, message)
+        self._live = None
+        self.live_view_changed.emit(self.showing_live())
+        self._set_inputs_editable(True)
+        self._on_live_line(message)
+        self._show_log()
 
     def _show_result(self, findings):
         self.banner.show_findings(findings)
@@ -4212,6 +4682,7 @@ class ScanPage(QWidget):
     def _fill_table(self, findings):
         self._collapse()
         self._findings = list(findings)
+        self._refresh_pr_banner()
         self.tracker.update_counts(self._findings)
         self._render_rows()
         if self._rows:
@@ -4276,9 +4747,10 @@ class MainWindow(QMainWindow):
     DEFAULT_ZOOM = 1.0
     ZOOM_STEP = 0.1
 
-    def __init__(self, settings=None):
+    def __init__(self, settings=None, history_path=None):
         super().__init__()
         self.app_settings = settings if settings is not None else QSettings("VulnHunter", "VulnGUI")
+        self.history_path = Path(history_path) if history_path is not None else default_history_path()
         self._zoom = self.DEFAULT_ZOOM
         self.setWindowTitle("VulnHunter")
         self.setMinimumSize(*MIN_WINDOW_SIZE)
@@ -4287,18 +4759,19 @@ class MainWindow(QMainWindow):
             app.installEventFilter(self)
         screen = QApplication.primaryScreen().availableGeometry()
         self.resize(*default_window_size(screen.width(), screen.height()))
-        # Newest first. The invented sample scans are only there when asked for (Try sample data).
+        # Newest first: saved live scans (history.json), earlier imports, then the invented sample scans if asked for.
+        self._live_history = load_live_history(self.history_path)
         self.sample_records = []
         self.history = []
         if self.app_settings.value(SAMPLES_KEY, SAMPLES_BY_DEFAULT, type=bool):
             self.sample_records = sample_copies()
             self.history = list(self.sample_records)
-        live_meta = load_live_meta(self.app_settings)
-        for folder in reversed(load_import_folders(self.app_settings)):  # earlier imports and live scans come back
+        for folder in reversed(load_import_folders(self.app_settings)):  # earlier imports come back
             try:
-                self.history.insert(0, restore_live(record_from_results(parse_results_folder(folder)), live_meta))
+                self.history.insert(0, record_from_results(parse_results_folder(folder)))
             except (ResultsError, OSError):
                 pass  # the folder was moved or deleted
+        self.history[:0] = self._live_history
         for record in self.history:
             apply_disputes(self.app_settings, record.repo, record.findings)
             apply_scan_name(self.app_settings, record)
@@ -4479,15 +4952,24 @@ class MainWindow(QMainWindow):
         self.scan_page.agents_requested.connect(self.show_agents)
         self.findings_page.finding_selected.connect(self.open_finding)
         self.stack.currentChanged.connect(self._on_page_changed)
+        self.scan_page.live_view_changed.connect(lambda _live: self._update_sample_tag())
         self.reports_page.new_scan_requested.connect(self.new_scan)
         self.home_page.getting_started_closed.connect(self._on_getting_started_closed)
         self.history_page.record_selected.connect(self.open_record)
         self.scan_page.finished.connect(self.add_record)
         self.scan_page.state_loader = lambda repo, findings: apply_disputes(self.app_settings, repo, findings)
+        self.scan_page.settings_source = self._connected_settings
+        self.scan_page.settings_provider = self.connector_page.get_settings
+        self.scan_page.fix_connection_source = self._verified_claude_settings
+        self.scan_page.refresh_recent_repos(load_recent_repos(self.app_settings))
+
+        def _record_recent_repo(repo):
+            repos = save_recent_repo(self.app_settings, repo)
+            self.scan_page.refresh_recent_repos(repos)
+
+        self.scan_page.record_recent_repo = _record_recent_repo
         self.scan_page.finding_changed.connect(self._on_finding_changed)
-        self.scan_page.credentials_source = self.connector_page.get_settings
         self.scan_page.activity_source = lambda repo, finding_id: activity.for_finding(self.activity, repo, finding_id)
-        self.scan_page.api_key_needed.connect(self.show_api_settings)
         self.scan_page.history_source = lambda repo: stats.open_over_time(self.history, repo)
         self.scan_page.repo_chart_requested.connect(self.show_repo_burndown)
         self.history_page.refresh(self.history)
@@ -4592,6 +5074,8 @@ class MainWindow(QMainWindow):
             self.findings_page.refresh(self.history)
         elif index == self.REPORTS:  # and in the numbers
             self.reports_page.set_history(self.history)
+        self._update_sample_tag()
+
 
     def _set_scan_origin(self, page):
         self._scan_origin = page
@@ -4614,12 +5098,14 @@ class MainWindow(QMainWindow):
     def _on_finding_changed(self, repo, finding):
         if finding.decision == "Disputed":  # disputes are remembered between sessions
             save_dispute(self.app_settings, repo, finding)
-        elif finding.status in SAVED_STATUSES:  # and so are accepted fixes and verifications
+        elif finding.status in SAVED_STATUSES and not finding.details:  # and so are accepted fixes and verifications
             save_status(self.app_settings, repo, finding)
         event = activity.finding_event(repo, finding)
         last = activity.for_finding(self.activity, repo, finding.id, 1)
         if event is not None and not (last and last[0].kind == event.kind and last[0].text == event.text):
             self.log_event(event)  # a change that is not a new decision (a note opening) logs nothing
+        if finding.details:  # a live finding: keep its new status in the saved history
+            save_live_history(self._live_history, self.history_path)
 
     def show_repo_burndown(self, repo):
         """Open the Reports page on one repo's burndown (the big version of the scan page's chart)."""
@@ -4646,6 +5132,25 @@ class MainWindow(QMainWindow):
         # Step one of Getting started is done: the card goes away by itself and stays away next time.
         self.home_page.set_getting_started_visible(False)
         set_reminder_hidden(self.app_settings, True)
+        # The scan's model menu follows the connected provider.
+        model = {"claude": "Claude Opus", "deepseek": "DeepSeek"}.get(provider_key)
+        if model:
+            self.scan_page.model_box.setCurrentText(model)
+
+    def _connected_settings(self, provider):
+        """Key, model and base URL checked on the API screen, when the scan uses that provider. In memory only."""
+        if self.connected_provider and self.connected_provider[0] == provider:
+            return self.connector_page.get_settings(provider)
+        return {}
+
+    def _verified_claude_settings(self):
+        """Claude settings verified this session, for Fix.
+
+        Fix always runs on Claude Opus, so it must not depend on Claude
+        being the currently connected provider: the user may have connected
+        DeepSeek to scan, and switching providers keeps both keys in memory.
+        """
+        return self.connector_page.get_verified_settings("claude")
 
     def on_llm_disconnected(self):
         self.connected_provider = None
@@ -4701,7 +5206,8 @@ class MainWindow(QMainWindow):
         reports = self.reports_page
         real_log = (self.stack.currentIndex() == self.REPORTS and bool(reports.agent_runs)
                     and reports.tabs.currentIndex() == reports.TABS.index("Agents"))
-        self.sample_tag.setVisible(bool(self.sample_records) and not real_log)
+        live = self.stack.currentIndex() == self.SCAN and self.scan_page.showing_live()
+        self.sample_tag.setVisible(bool(self.sample_records) and not real_log and not live)
 
     def toggle_samples(self):
         self.set_samples(not self.sample_records)
@@ -4799,7 +5305,7 @@ class MainWindow(QMainWindow):
             return None
         try:
             folder = self._results_folder_for(folder)
-            record = restore_live(record_from_results(parse_results_folder(folder)), load_live_meta(self.app_settings))
+            record = record_from_results(parse_results_folder(folder))
         except (ResultsError, archives.ArchiveError) as error:
             QMessageBox.warning(self, "Import results", str(error))
             return None
@@ -4878,16 +5384,20 @@ class MainWindow(QMainWindow):
     def delete_scan(self, index):
         """Remove a scan (already confirmed) from the history and the findings board."""
         if 0 <= index < len(self.history):
-            source = self.history[index].source
-            if source:  # an imported or live scan stays gone after a restart
+            record = self.history[index]
+            if record.source:  # an imported scan stays gone after a restart
                 save_import_folders(self.app_settings,
-                                    [p for p in load_import_folders(self.app_settings) if p != source])
-                meta = load_live_meta(self.app_settings)
-                if meta.pop(source, None) is not None:
-                    save_live_meta(self.app_settings, meta)
-            self.log_event(activity.deleted_event(self.history[index]))
-            self.sample_records = [r for r in self.sample_records if r is not self.history[index]]
+                                    [p for p in load_import_folders(self.app_settings) if p != record.source])
+            self.log_event(activity.deleted_event(record))
+            self.sample_records = [r for r in self.sample_records if r is not record]
             del self.history[index]
+            kept = [saved for saved in self._live_history
+                    if saved is not record and not (
+                        saved.repo == record.repo and saved.date == record.date
+                        and saved.results_dir == record.results_dir)]
+            if len(kept) != len(self._live_history):
+                self._live_history = kept
+                save_live_history(self._live_history, self.history_path)
             self.history_page.refresh(self.history)
             self.findings_page.refresh(self.history)
             self.reports_page.set_history(self.history)
@@ -4900,21 +5410,23 @@ class MainWindow(QMainWindow):
         self.home_page.set_data(self.history, self.activity)
 
     def closeEvent(self, event):
-        self.scan_page.shutdown()  # a live scan must not outlive the window
+        """A live scan or an API check must not outlive the window."""
+        self.scan_page._drop_live()
+        self.connector_page.shutdown()
         super().closeEvent(event)
 
     def add_record(self, record):
         apply_scan_name(self.app_settings, record)
         self.history.insert(0, record)
+        if record.mode == "Live":  # demo replays are not saved; only live scans persist
+            self._live_history.insert(0, record)
+            save_live_history(self._live_history, self.history_path)
+            if self.scan_page.record_recent_repo is not None:
+                self.scan_page.record_recent_repo(record.repo)
         self.history_page.refresh(self.history)
         self.reports_page.set_history(self.history)  # a new scan, possibly of a new repo, changes every number
         self.log_event(activity.scan_event(record))
         self._history_changed()
-        if record.mode == "Live" and record.source:  # a live scan's report is on disk: bring it back next launch
-            save_import_folders(self.app_settings, [record.source] + load_import_folders(self.app_settings))
-            meta = load_live_meta(self.app_settings)
-            meta[record.source] = live_meta_of(record)
-            save_live_meta(self.app_settings, meta)
 
     def _clamp_zoom(self, zoom):
         bounded_zoom = max(self.MIN_ZOOM, min(self.MAX_ZOOM, zoom))

@@ -13,11 +13,9 @@ from PyQt5.QtWidgets import (
 
 PROVIDERS = {
     "claude": {"label": "Claude (Anthropic)", "base_url": "",
-               "model_id": "claude-sonnet-5-5", "auth_mode": ""},
+               "model_id": "claude-opus-5-5", "auth_mode": ""},
     "deepseek": {"label": "DeepSeek", "base_url": "https://api.deepseek.com/anthropic",
-                 "model_id": "deepseek-chat", "auth_mode": "deepseek"},
-    "gemini": {"label": "Gemini (Google)", "base_url": "",
-               "model_id": "gemini-2.5-flash", "auth_mode": ""},
+                 "model_id": "deepseek-v4-pro", "auth_mode": "deepseek"},
 }
 
 GREEN, RED, BLUE, MUTED = "#4ADE80", "#F87171", "#38BDF8", "#7F93AD"
@@ -60,12 +58,18 @@ class ConnectWorker(QThread):
                 raise ValueError("Enter an API key first.")
             if not self.cfg.get("model_id"):
                 raise ValueError("Enter a model ID.")
-            # Every provider is checked with the standard library: no extra package. Gemini used to go through the
-            # google-genai client, built and used in one expression; Python could close that client before the
-            # request went out ("Cannot send a request, as the client has been closed").
-            from gui.data import key_check
-            ok, message = key_check.ping(self.provider, self.cfg)
-            self.done.emit(ok, message)
+            if self.provider in ("claude", "deepseek"):
+                import anthropic  # pip install anthropic
+                # Fail fast on a wrong URL instead of waiting on the SDK's long defaults.
+                kwargs = {"api_key": self.cfg["api_key"], "timeout": 20.0, "max_retries": 1}
+                if self.cfg.get("base_url"):
+                    kwargs["base_url"] = self.cfg["base_url"]
+                reply = anthropic.Anthropic(**kwargs).messages.create(
+                    model=self.cfg["model_id"], max_tokens=8,
+                    messages=[{"role": "user", "content": "ping"}])
+                self.done.emit(True, f"Model: {reply.model}")
+        except ImportError as e:
+            self.done.emit(False, f"Missing package '{e.name}'. Install it with pip, then retry.")
         except Exception as e:
             self.done.emit(False, str(e))
 
@@ -82,7 +86,12 @@ class ApiConnectorPage(QWidget):
                          for k, p in PROVIDERS.items()}
         self._current = "claude"
         self.connected_provider = None
+        # Providers whose key was verified this session. Switching providers
+        # keeps the other provider's key in memory (see settings), so Fix can
+        # use Claude even while DeepSeek is the connected scan provider.
+        self.verified_providers = set()
         self._worker = None
+        self._busy = False  # True while a connection check is running
 
         title = QLabel("API settings")
         title.setObjectName("title")
@@ -227,8 +236,11 @@ class ApiConnectorPage(QWidget):
 
     def _refresh_state(self):
         is_connected = self.connected_provider == self._current
-        self.disconnect_btn.setEnabled(is_connected)
+        self.connect_btn.setEnabled(not self._busy)
+        self.disconnect_btn.setEnabled(is_connected and not self._busy)
         self.connect_btn.setText("Reconnect" if is_connected else "Connect")
+        if self._busy:
+            return  # keep the "Connecting..." message
         if is_connected:
             self._say(f"● Connected to {PROVIDERS[self._current]['label']}", GREEN)
         elif self.connected_provider:
@@ -239,38 +251,65 @@ class ApiConnectorPage(QWidget):
 
     # ---- actions
     def connect_clicked(self):
-        if self._worker and self._worker.isRunning():
+        if self._busy:
             return
         self.settings[self._current] = self._form_values()
+        self._busy = True
         self.connect_btn.setEnabled(False)
+        self.disconnect_btn.setEnabled(False)  # an in-flight check must not outlive a Disconnect
         self._say("Connecting...", BLUE)
         self._worker = ConnectWorker(self._current, dict(self.settings[self._current]))
         self._worker.done.connect(self._on_connect_done)
         self._worker.start()
 
     def _on_connect_done(self, ok, message):
-        self.connect_btn.setEnabled(True)
+        self._busy = False
+        # The provider that was actually checked, which may differ from the one selected now.
+        verified = self._worker.provider if self._worker is not None else self._current
         if ok:
-            self.connected_provider = self._current
+            self.verified_providers.add(verified)
+            self.connected_provider = verified
             self._refresh_state()
-            self.status.setText(self.status.text() + f"   ({message})")
-            self.connected.emit(self._current, PROVIDERS[self._current]["label"])
+            if verified == self._current:
+                self.status.setText(self.status.text() + f"   ({message})")
+            self.connected.emit(verified, PROVIDERS[verified]["label"])
         else:
-            self._say(f"Could not connect: {message}", RED)
+            self.verified_providers.discard(verified)
+            self._refresh_state()
+            prefix = "" if verified == self._current else f" to {PROVIDERS[verified]['label']}"
+            self._say(f"Could not connect{prefix}: {message}", RED)
             self.connect_failed.emit(message)
 
     def disconnect_clicked(self):
         self.settings[self._current]["api_key"] = ""
         self.api_key.clear()
+        self.verified_providers.discard(self._current)
         if self.connected_provider == self._current:
             self.connected_provider = None
             self.disconnected.emit()
         self._refresh_state()
 
+    def shutdown(self):
+        """Wait briefly for an in-flight check. Call from the main window's closeEvent so the
+        app never exits with 'QThread: Destroyed while thread is still running'."""
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.wait(3000)
+
     # ---- used by the scan page
     def get_settings(self, provider):
-        """Saved settings for 'claude', 'deepseek' or 'gemini' (includes unsaved edits on screen)."""
+        """Saved settings for 'claude' or 'deepseek' (includes unsaved edits on screen)."""
         if provider == self._current:
             self.settings[provider] = self._form_values()
         return dict(self.settings.get(provider, {}))
-    
+
+    def get_verified_settings(self, provider):
+        """Settings for a provider whose key was verified this session, or {}.
+
+        Unlike get_settings, this does not hand out a key that was only typed
+        and never verified, and it works even when another provider is the
+        currently connected one: switching providers keeps both keys in
+        memory, so Fix can use Claude while DeepSeek stays connected.
+        """
+        if provider in self.verified_providers:
+            return self.get_settings(provider)
+        return {}

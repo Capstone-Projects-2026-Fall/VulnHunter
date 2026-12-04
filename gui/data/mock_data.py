@@ -6,7 +6,7 @@ generic placeholders. Statuses beyond Open/Verified, the extra history
 rows and the log line wording are synthetic, so the table shows every status.
 """
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 REPO_URL = "https://github.com/sample-org/sample-backend"
 ISSUES_URL = REPO_URL + "/issues"
@@ -35,6 +35,7 @@ class Finding:
     location_detail: str = ""  # the location cell as written, with its notes
     report_status: str = ""  # the status in the report (Confirmed, Fixed, Verified)
     github_url: str = ""  # the flagged file and line on GitHub, when the report names a GitHub repository
+    details: dict = field(default_factory=dict)  # live findings: report text and the scanned folder
 
     @property
     def issue_url(self):
@@ -56,15 +57,16 @@ class ScanRecord:
     logs: str = ""  # the agent logs folder linked to this scan, if any
     cost_usd: float = None  # what the scan cost, as the Claude Code CLI reported it; None if not reported
     name: str = ""  # a name the person typed for this scan run
+    results_dir: str = ""  # live scans: the *_VULNHUNT_RESULTS_* folder
+    clone_dir: str = ""
 
 
 # Model menu label -> model ID shown in the scan log. Matches vulnhunt.sh, where
-# the DeepSeek option maps Opus to deepseek-v4-pro. OpenAI and Gemini stay disabled.
+# the DeepSeek option maps Opus to deepseek-v4-pro. Only Claude and DeepSeek are offered.
 MODEL_IDS = {
     "Claude Opus": "claude-opus-5-5",
     "DeepSeek": "deepseek-v4-pro",
 }
-DISABLED_MODELS = ["OpenAI", "Gemini"]
 
 # Severity tiers, highest first. This is the only place that sets the order:
 # reverse this list to flip the table sort and the tracker rows. (The repo's
@@ -335,7 +337,7 @@ def open_by_severity(findings):
 # The findings board groups the statuses a finding can have into four columns of work.
 STATUS_GROUPS = {
     "Open": ("Open",),
-    "In progress": ("Fix proposed", "PR open", "Fix accepted"),
+    "In progress": ("Fixing", "Fix proposed", "PR open", "Fix accepted"),
     "Disputed": ("Disputed",),
     "Done": ("Verified", "Merged"),
 }
