@@ -484,18 +484,55 @@ class ClickableCard(QFrame):
         super().mouseReleaseEvent(event)
 
 
+BADGE_ROLE = Qt.UserRole + 7  # on the severity cell: (badge background, badge text)
+CLOSED_GROUPS = ("Done", "Disputed")  # nothing left to do: muted, and listed after open work
+
+
+def is_closed(finding):
+    return status_group(finding.status) in CLOSED_GROUPS
+
+
+def style_finding_item(item, finding, column):
+    """Neutral rows: severity shows as a badge in column 1, and closed findings are muted."""
+    closed = is_closed(finding)
+    if column == 1:
+        colours = ("#1C2A44", "#8CA3C0") if closed else SEVERITY_COLORS.get(finding.severity, ("#1C2A44", "#B7C6DD"))
+        item.setData(BADGE_ROLE, colours)
+    if closed:
+        item.setForeground(QColor("#6B7F99"))
+    else:
+        item.setData(Qt.ForegroundRole, None)
+
+
 class SeverityRowDelegate(QStyledItemDelegate):
-    """Paints each row in its severity colour. A selected row keeps its colour and gets a light outline."""
+    """Draws the severity as a coloured badge. A selected row gets a light outline."""
 
     def paint(self, painter, option, index):
         selected = bool(option.state & QStyle.State_Selected)
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
-        opt.state &= ~QStyle.State_Selected  # the selection colour would hide the severity colour
-        background = index.data(Qt.BackgroundRole)
-        if background is not None:
-            painter.fillRect(option.rect, background)
-        super().paint(painter, opt, index)
+        opt.state &= ~QStyle.State_Selected
+        badge = index.data(BADGE_ROLE)
+        if badge:
+            opt.text = ""  # drawn as the badge instead
+        style = opt.widget.style() if opt.widget else QApplication.style()
+        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+        if badge:
+            text = str(index.data(Qt.DisplayRole))
+            painter.save()
+            painter.setRenderHint(QPainter.Antialiasing)
+            font = QFont(opt.font)
+            font.setBold(True)
+            painter.setFont(font)
+            metrics = QFontMetrics(font)
+            rect = QRectF(option.rect.left() + 8, option.rect.center().y() - (metrics.height() + 6) / 2,
+                          metrics.horizontalAdvance(text) + 16, metrics.height() + 6)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(badge[0]))
+            painter.drawRoundedRect(rect, 3, 3)
+            painter.setPen(QColor(badge[1]))
+            painter.drawText(rect, Qt.AlignCenter, text)
+            painter.restore()
         if selected:
             painter.save()
             painter.setPen(QPen(QColor("#E6EEF8"), 2))
@@ -2420,8 +2457,11 @@ class FindingsPage(QWidget):
         board = self.view.currentIndex() == 1
         shown = [e for e in matching if board or self._status is None or status_group(e[2].status) == self._status]
         field = self._sort_field or "severity"
-        shown.sort(key=lambda e: finding_sort_key(e[2], field, e[1]),
-                   reverse=self._sort_field is not None and self._sort_order == Qt.DescendingOrder)
+        if self._sort_field is None:  # open work first, worst first; closed findings after
+            shown.sort(key=lambda e: (is_closed(e[2]), finding_sort_key(e[2], field, e[1])))
+        else:
+            shown.sort(key=lambda e: finding_sort_key(e[2], field, e[1]),
+                       reverse=self._sort_order == Qt.DescendingOrder)
         self._shown = shown
         self.board.set_entries(shown if board else [])
         self.empty.setText("No findings match these filters." if self._entries else
@@ -2429,12 +2469,9 @@ class FindingsPage(QWidget):
 
         self.table.setRowCount(len(shown))
         for row, (_index, repo_name_, f) in enumerate(shown):
-            colours = SEVERITY_COLORS.get(f.severity)
             for col, value in enumerate([f.id, f.severity, f.title, repo_name_, f.location, f.status]):
                 item = QTableWidgetItem(value)
-                if colours:
-                    item.setBackground(QColor(colours[0]))
-                    item.setForeground(QColor(colours[1]))
+                style_finding_item(item, f, col)
                 self.table.setItem(row, col, item)
         self.table.resizeRowsToContents()
         self.empty.setVisible(not shown)
@@ -3875,6 +3912,8 @@ class ScanPage(QWidget):
             return
         index = self._rows.index(finding)
         self.table.item(index, 4).setText(finding.status)
+        for column in range(self.table.columnCount()):
+            style_finding_item(self.table.item(index, column), finding, column)
         self.finding_changed.emit(self._scan_repo, finding)
         self._show_history()  # the window has logged the decision by now
         self._size_detail()
@@ -4170,7 +4209,7 @@ class ScanPage(QWidget):
     def _sorted_findings(self):
         # A severity outside SEVERITY_ORDER sorts last instead of raising.
         if self._sort_field is None:
-            return sorted(self._findings, key=lambda f: severity_rank(f.severity))
+            return sorted(self._findings, key=lambda f: (is_closed(f), severity_rank(f.severity)))
         rows = sorted(self._findings, key=lambda f: finding_sort_key(f, self._sort_field))
         return rows[::-1] if self._sort_order == Qt.DescendingOrder else rows
 
@@ -4178,12 +4217,9 @@ class ScanPage(QWidget):
         self._rows = self._sorted_findings()
         self.table.setRowCount(len(self._rows))
         for row, f in enumerate(self._rows):
-            colours = SEVERITY_COLORS.get(f.severity)
             for col, value in enumerate([f.id, f.severity, f.title, f.location, f.status]):
                 item = QTableWidgetItem(value)
-                if colours:
-                    item.setBackground(QColor(colours[0]))
-                    item.setForeground(QColor(colours[1]))
+                style_finding_item(item, f, col)
                 self.table.setItem(row, col, item)
         self.table.resizeRowsToContents()
 

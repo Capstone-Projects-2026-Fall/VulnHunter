@@ -1261,19 +1261,26 @@ def test_equal_rows_get_equal_heights_once_the_page_is_shown(qapp):
 
 # Severity colours, logo button, help button
 
-def test_rows_are_coloured_by_severity_across_every_cell(qapp):
-    from PyQt5.QtGui import QColor
+def test_rows_are_neutral_with_a_severity_badge(qapp):
     page = ScanPage([], [])
     findings = [Finding(f"V-{i}", tier, "title", "a.py:1", "Open")
                 for i, tier in enumerate(["Low", "High+", "Informational", "High", "Medium"])]
     page._fill_table(findings)
     assert table_column(page, 1) == ["High+", "High", "Medium", "Low", "Informational"]
     for row, tier in enumerate(table_column(page, 1)):
-        background, text = gui.SEVERITY_COLORS[tier]
+        assert tuple(page.table.item(row, 1).data(gui.BADGE_ROLE)) == gui.SEVERITY_COLORS[tier]
         for col in range(page.table.columnCount()):
-            item = page.table.item(row, col)
-            assert item.background().color() == QColor(background)
-            assert item.foreground().color() == QColor(text)
+            assert page.table.item(row, col).background().style() == Qt.NoBrush  # no full-row colour
+
+
+def test_closed_findings_are_muted_and_listed_after_open_work(qapp):
+    from PyQt5.QtGui import QColor
+    page = ScanPage([], [])
+    page._fill_table([Finding("V-1", "High+", "t", "a.py:1", "Verified"), Finding("V-2", "Low", "t", "a.py:2", "Open"),
+                      Finding("V-3", "High", "t", "a.py:3", "Disputed"), Finding("V-4", "Medium", "t", "a.py:4", "PR open")])
+    assert table_column(page, 0) == ["V-4", "V-2", "V-1", "V-3"]
+    assert page.table.item(2, 2).foreground().color() == QColor("#6B7F99")
+    assert page.table.item(0, 2).data(Qt.ForegroundRole) is None
 
 
 def test_severity_colour_scheme_matches_the_request(qapp):
@@ -1290,32 +1297,33 @@ def test_severity_colour_scheme_matches_the_request(qapp):
     assert m.green() > h.green() and low.green() > m.green()
 
 
-def test_unknown_severity_row_keeps_the_default_look(qapp):
+def test_unknown_severity_row_gets_a_plain_badge(qapp):
     page = ScanPage([], [])
     page._fill_table([Finding("V-1", "Critical", "t", "a.py:1", "Open")])
     assert page.table.item(0, 1).background().style() == Qt.NoBrush
+    assert tuple(page.table.item(0, 1).data(gui.BADGE_ROLE)) == ("#1C2A44", "#B7C6DD")
 
 
-def test_selected_row_keeps_its_colour_and_paints_with_the_delegate(qapp):
-    from PyQt5.QtGui import QColor
+def test_selected_row_paints_with_the_delegate(qapp):
     page = ScanPage([], [])
     assert isinstance(page.table.itemDelegate(), gui.SeverityRowDelegate)
     page._fill_table([Finding("V-1", "High", "t", "a.py:1", "Open"),
                       Finding("V-2", "Low", "t", "a.py:2", "Open")])
     page.table.selectRow(0)
-    assert page.table.item(0, 0).background().color() == QColor(gui.SEVERITY_COLORS["High"][0])
     page.table.resize(900, 300)
     assert not page.table.grab().isNull()
 
 
-def test_status_change_keeps_the_row_colour(qapp):
+def test_a_closing_status_change_mutes_the_row(qapp):
     from PyQt5.QtGui import QColor
     page = scan_with_findings(qapp)
     panel = open_finding(page, "VULN-005")
     panel.accept_btn.click()
     row = page._rows.index(panel.finding)
     assert page.table.item(row, 4).text() == "Fix accepted"
-    assert page.table.item(row, 4).background().color() == QColor(gui.SEVERITY_COLORS["High"][0])
+    assert page.table.item(row, 2).data(Qt.ForegroundRole) is None  # still open work
+    panel.verify_btn.click()
+    assert page.table.item(row, 2).foreground().color() == QColor("#6B7F99")
 
 
 def test_tracker_counts_use_the_tier_colours(qapp):
@@ -1550,8 +1558,8 @@ def test_board_lists_the_latest_scan_of_each_repo(qapp):
     counts = {name: int(chip.text().rsplit(" ", 1)[1]) for name, chip in page.chips.items()}
     assert counts["All"] == expected
     assert sum(v for name, v in counts.items() if name != "All") == expected
-    severities = [page.table.item(r, 1).text() for r in range(page.table.rowCount())]
-    assert severities == sorted(severities, key=gui.SEVERITY_ORDER.index)
+    keys = [(gui.is_closed(f), gui.SEVERITY_ORDER.index(f.severity)) for _i, _r, f in page._shown]
+    assert keys == sorted(keys)  # open work first, worst first
     assert [page.table.horizontalHeaderItem(c).text() for c in range(page.table.columnCount())] == [
         "ID", "Severity", "Finding", "Repository", "Location", "Status"]
 
