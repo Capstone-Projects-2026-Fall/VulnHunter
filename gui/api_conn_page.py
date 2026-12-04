@@ -60,17 +60,12 @@ class ConnectWorker(QThread):
                 raise ValueError("Enter an API key first.")
             if not self.cfg.get("model_id"):
                 raise ValueError("Enter a model ID.")
-            if self.provider in ("claude", "deepseek"):
-                from gui.data import key_check  # standard library only: no extra package is needed
-                ok, message = key_check.ping(self.provider, self.cfg)
-                self.done.emit(ok, message)
-            else:
-                from google import genai  # pip install google-genai
-                genai.Client(api_key=self.cfg["api_key"]).models.generate_content(
-                    model=self.cfg["model_id"], contents="ping")
-                self.done.emit(True, f"Model: {self.cfg['model_id']}")
-        except ImportError as e:
-            self.done.emit(False, f"Missing package '{e.name}'. Install it with pip, then retry.")
+            # Every provider is checked with the standard library: no extra package. Gemini used to go through the
+            # google-genai client, built and used in one expression; Python could close that client before the
+            # request went out ("Cannot send a request, as the client has been closed").
+            from gui.data import key_check
+            ok, message = key_check.ping(self.provider, self.cfg)
+            self.done.emit(ok, message)
         except Exception as e:
             self.done.emit(False, str(e))
 

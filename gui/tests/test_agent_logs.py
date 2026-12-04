@@ -370,3 +370,17 @@ def test_a_missing_logs_folder_is_skipped_at_start_up(qapp, logs, tmp_path):
     MainWindow(settings=QSettings(ini, QSettings.IniFormat)).import_logs(str(logs))
     shutil.rmtree(logs)
     assert MainWindow(settings=QSettings(ini, QSettings.IniFormat)).agent_runs == []
+
+
+def test_the_agents_tab_sums_up_the_run_and_hides_the_sample_tag(qapp, logs, tmp_path):
+    window = MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    assert not window.sample_tag.isHidden()  # sample scans are loaded in tests
+    run = window.import_logs(str(logs))
+    page = window.reports_page
+    summary = page.agent_summary.text()
+    errors = sum(a.tool_errors for a in run.everyone)
+    assert summary == page.run_summary(run) and f"{errors} tool error" in summary
+    assert ("to look at" in summary) == any(run.flags(a) for a in run.agents)
+    assert window.sample_tag.isHidden()  # this screen is a real log
+    page.tabs.setCurrentIndex(0)
+    assert not window.sample_tag.isHidden()

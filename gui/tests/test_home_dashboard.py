@@ -108,16 +108,10 @@ def test_sidebar_navigates_and_highlights_where_you_are(qapp, tmp_path):
     assert window.stack.currentIndex() == window.HOME and window.nav["For you"].isChecked()
 
 
-def test_top_bar_search_finds_across_all_repos(qapp, tmp_path):
+def test_the_top_bar_has_no_search_or_new_scan(qapp, tmp_path):
     window = MainWindow(settings=QSettings(str(tmp_path / "q.ini"), QSettings.IniFormat))
-    window.findings_page.refresh(window.history)
-    window.findings_page.repo_filter.setCurrentIndex(1)
-    window.search.setText("CWE-22")
-    window.search.returnPressed.emit()
-    page = window.findings_page
-    assert window.stack.currentIndex() == window.FINDINGS and page.search.text() == "CWE-22"
-    assert page.repo_filter.currentText() == gui.ALL_REPOS
-    assert page._shown and all("CWE-22" in e[2].cwe for e in page._shown)
+    assert not hasattr(window, "search") and not hasattr(window, "new_scan_button")
+    assert window.findings_page.search.placeholderText() == "Search findings"  # search lives on Findings
 
 
 def test_home_rows_open_the_finding_and_follow_decisions(qapp, tmp_path):

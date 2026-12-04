@@ -271,3 +271,73 @@ def test_no_limit_means_no_token_warning(qapp, repo, skills, monkeypatch):
     assert worker.wait(60000)
     QCoreApplication.processEvents()
     assert budget == []
+
+
+# ---------------------------------------------------------------- Gemini
+
+def gemini_server(status=200, body=None):
+    """A stand-in for Google's model endpoint on this computer. It records what it was sent."""
+    seen = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen["path"] = self.path
+            seen["key_header"] = self.headers.get("x-goog-api-key")
+            data = json.dumps(body if body is not None else
+                              {"name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash"}).encode()
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_port}/v1beta/models/", seen
+
+
+def test_a_gemini_key_is_checked_without_generating_anything_and_never_in_the_address():
+    server, url, seen = gemini_server()
+    try:
+        ok, message = kc.ping("gemini", {"api_key": KEY, "model_id": "gemini-2.5-flash", "base_url": url})
+    finally:
+        server.shutdown()
+    assert ok and message == "Model: Gemini 2.5 Flash"
+    assert seen["path"] == "/v1beta/models/gemini-2.5-flash"  # a read of the model's details, not a generate call
+    assert seen["key_header"] == KEY and KEY not in seen["path"]
+
+
+@pytest.mark.parametrize("status, expected", [(400, "rejected"), (403, "rejected"), (404, "no model called"),
+                                              (429, "rate limiting")])
+def test_gemini_failures_are_explained_and_never_show_the_key(status, expected):
+    server, url, _seen = gemini_server(status, {"error": {"message": f"bad {KEY}"}})
+    try:
+        ok, message = kc.ping("gemini", {"api_key": KEY, "model_id": "gemini-3.5-flash", "base_url": url})
+    finally:
+        server.shutdown()
+    assert not ok and expected in message and KEY not in message
+
+
+def test_gemini_model_ids_are_checked_before_anything_is_sent():
+    assert kc.ping("gemini", {"api_key": KEY, "model_id": "../../etc"})[0] is False
+    assert kc.ping("gemini", {"api_key": KEY, "model_id": ""}) == (False, "Enter a model ID.")
+    ok, message = kc.ping("gemini", {"api_key": KEY, "model_id": "gemini-2.5-flash", "base_url": "http://example.com/"})
+    assert not ok and "https" in message
+
+
+def test_the_connect_button_checks_gemini_the_same_way(qapp):
+    server, url, seen = gemini_server()
+    try:
+        worker = ConnectWorker("gemini", {"api_key": KEY, "model_id": "models/gemini-2.5-flash", "base_url": url,
+                                          "auth_mode": ""})
+        results = []
+        worker.done.connect(lambda ok, message: results.append((ok, message)))
+        worker.start()
+        assert worker.wait(20000)
+        QCoreApplication.processEvents()
+    finally:
+        server.shutdown()
+    assert results == [(True, "Model: Gemini 2.5 Flash")] and seen["key_header"] == KEY

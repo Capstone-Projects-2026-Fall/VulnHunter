@@ -6,6 +6,7 @@ from every message returned.
 """
 
 import json
+import re
 import socket
 import urllib.error
 import urllib.parse
@@ -51,11 +52,57 @@ def _error_text(body):
     return str(error or "") if isinstance(error, str) else ""
 
 
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
+
+
+def ping_gemini(key, model, timeout=20, base_url=""):
+    """(ok, message) for a Gemini key: ask Google for the model's details. Nothing is generated, so it costs nothing.
+
+    The key goes in a header, never in the address, so it cannot end up in a log of addresses."""
+    name = model.strip().removeprefix("models/")
+    if not re.fullmatch(r"[\w.-]+", name):
+        return False, "Enter a model ID such as gemini-2.5-flash."
+    base = (base_url or "").strip() or GEMINI_URL
+    parts = urllib.parse.urlsplit(base)
+    local = parts.hostname in ("localhost", "127.0.0.1", "::1")
+    if parts.scheme != "https" and not (parts.scheme == "http" and local):
+        return False, "The base URL must start with https://, so the key is not sent in the clear."
+    url = base.rstrip("/") + "/" + urllib.parse.quote(name)
+    request = urllib.request.Request(url, headers={"x-goog-api-key": key}, method="GET")
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
+    except urllib.error.HTTPError as error:
+        detail = _error_text(error.read().decode("utf-8", errors="replace"))
+        if error.code in (400, 401, 403):
+            message = f"The key was rejected (error {error.code})." + (f" {detail}" if detail else "")
+        elif error.code == 404:
+            message = f"Google has no model called {name}. Check the model ID (for example gemini-2.5-flash)."
+        elif error.code == 429:
+            message = "Google is rate limiting this key (error 429). Wait a few minutes and try again."
+        else:
+            message = f"Google returned error {error.code}." + (f" {detail}" if detail else "")
+        return False, hidden(message, [key])
+    except (urllib.error.URLError, socket.timeout, TimeoutError, OSError) as error:
+        reason = getattr(error, "reason", error)
+        return False, hidden(f"Could not reach Google: {reason}", [key])
+    except ValueError:
+        return False, "Google answered, but not in the expected form."
+    shown = payload.get("displayName") or payload.get("name", name) if isinstance(payload, dict) else name
+    return True, f"Model: {str(shown).removeprefix('models/')}"
+
+
 def ping(provider, settings, timeout=20):
     """(ok, message). On success the message names the model that answered."""
     key = (settings.get("api_key") or "").strip()
     if not key:
         return False, "Enter an API key first."
+    if provider == "gemini":
+        model = (settings.get("model_id") or "").strip()
+        if not model:
+            return False, "Enter a model ID."
+        return ping_gemini(key, model, timeout, settings.get("base_url", ""))
     model = (settings.get("model_id") or "").strip() or DEFAULT_MODELS.get(provider, "")
     if not model:
         return False, "Enter a model ID."

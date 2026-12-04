@@ -144,7 +144,6 @@ QPushButton#navRepo {
 QPushButton#navRepo:hover { background: #13253F; }
 QPushButton#navRepo:checked { background: #173553; color: #7CC4FF; }
 QLabel#navSection { color: #8CA3C0; font-size: 14px; font-weight: 600; padding: 14px 12px 4px 12px; }
-QLineEdit#topSearch { padding: 6px 12px; }
 QFrame#card { background: #0F1C31; border: 1px solid #1B2F4B; border-radius: 8px; }
 QFrame#card QLabel { background: transparent; }
 QFrame#card[hover="true"] { border: 1px solid #2C4A73; }
@@ -1017,7 +1016,7 @@ FLAG_COLOR = "#F5C451"
 class AgentTimeline(QWidget):
     """One row per agent on a shared time axis: when it started, how long it ran, and whether it needs a look."""
     agent_clicked = pyqtSignal(int)  # index into run.everyone (0 is the orchestrator)
-    ROW, LEFT, RIGHT, TOP, BOTTOM = 32, 230, 24, 58, 14
+    ROW, LEFT, RIGHT, TOP, BOTTOM = 36, 290, 24, 62, 14
     TEXT, GRID, SELECT = "#E6EEF8", "#243B5C", "#16304F"
 
     def __init__(self):
@@ -1054,7 +1053,7 @@ class AgentTimeline(QWidget):
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setFont(chart_font(14))
+        p.setFont(chart_font(16))
         metrics = QFontMetrics(p.font())
         rows = self.run.everyone
         # legend
@@ -1417,8 +1416,7 @@ class ReportsPage(QWidget):
         self.logs_button.clicked.connect(self.logs_requested)
 
         self.run_box = QComboBox()
-        self.run_box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.run_box.setMinimumContentsLength(30)
+        self.run_box.setSizeAdjustPolicy(QComboBox.AdjustToContents)  # run ids are long: show them in full
         self.run_box.currentIndexChanged.connect(self._show_agent_run)
         self.more_logs_btn = QPushButton("Open Agent Logs")
         self.more_logs_btn.clicked.connect(self.logs_requested)
@@ -1451,6 +1449,9 @@ class ReportsPage(QWidget):
         self.agent_warning = QLabel()
         self.agent_warning.setObjectName("muted")
         self.agent_warning.setWordWrap(True)
+        self.agent_summary = QLabel()
+        self.agent_summary.setWordWrap(True)
+        self.agent_summary.setStyleSheet("font-weight: 600;")
         self.timeline = AgentTimeline()
         timeline_card = QFrame()
         timeline_card.setObjectName("card")
@@ -1476,6 +1477,7 @@ class ReportsPage(QWidget):
         box.addLayout(toolbar)
         box.addLayout(cards)
         box.addWidget(self.agent_warning)
+        box.addWidget(self.agent_summary)
         box.addWidget(timeline_card)
         box.addWidget(self.agent_table)
         box.addWidget(self.agent_detail)
@@ -1528,6 +1530,7 @@ class ReportsPage(QWidget):
                   "To look at": str(flagged)}
         for name, text in values.items():
             self.agent_values[name][0].setText(text)
+        self.agent_summary.setText(self.run_summary(run))
         self.agent_warning.setText(" ".join(run.warnings))
         self.agent_warning.setVisible(bool(run.warnings))
         rows = run.everyone
@@ -1548,6 +1551,15 @@ class ReportsPage(QWidget):
             self.agent_table.rowHeight(r) for r in range(len(rows))) + 6
         self.agent_table.setFixedHeight(height)
         self.agent_detail.setText("Click an agent for what it did.")
+
+    @staticmethod
+    def run_summary(run):
+        """The run in one line: which agents deserve a look and why, and how many tool calls failed."""
+        flagged = [f"{a.name}: {', '.join(run.flags(a))}" for a in run.agents if run.flags(a)]
+        errors = sum(a.tool_errors for a in run.everyone)
+        look = (f"{len(flagged)} {'agent' if len(flagged) == 1 else 'agents'} to look at ({'; '.join(flagged)})"
+                if flagged else "No agent is flagged")
+        return f"{look}. {errors} tool {'error' if errors == 1 else 'errors'} in this run."
 
     def _pick_agent(self, row):
         run = self.current_run
@@ -4203,16 +4215,6 @@ class MainWindow(QMainWindow):
         self.sample_tag.setObjectName("sampleTag")
         self.sample_tag.setToolTip("Scans marked Imported or Live were read from real results folders. "
                                    "Every other scan and chart uses invented sample data.")
-        self.search = QLineEdit()
-        self.search.setObjectName("topSearch")
-        self.search.setPlaceholderText("Search findings, repositories, CWEs")
-        self.search.setMaximumWidth(720)
-        self.search.setClearButtonEnabled(True)
-        self.search.returnPressed.connect(self.search_findings)
-        self.new_scan_button = QPushButton("+  New scan")
-        self.new_scan_button.setObjectName("primary")
-        self.new_scan_button.setCursor(Qt.PointingHandCursor)
-        self.new_scan_button.clicked.connect(self.new_scan)
         self.status_pill = StatusPill()
         self.status_pill.clicked.connect(self.show_api_settings)
         self.help_button = QPushButton("?")
@@ -4241,8 +4243,7 @@ class MainWindow(QMainWindow):
         left_row.setContentsMargins(0, 0, 0, 0)
         left_row.setSpacing(12)
         left_row.addWidget(self.sample_tag, 0, centred)
-        left_row.addWidget(self.search, 1, centred)
-        left_row.addWidget(self.new_scan_button, 0, centred)
+        left_row.addStretch()
         right = QWidget()
         right_row = QHBoxLayout(right)
         right_row.setContentsMargins(0, 0, 0, 0)
@@ -4256,7 +4257,6 @@ class MainWindow(QMainWindow):
         header_layout.setSpacing(24)
         for side_widget in (left, right):  # both sides take exactly half of what is left, whatever they hold
             side_widget.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.search.setMinimumWidth(160)
         header_layout.addWidget(left, 1)
         header_layout.addWidget(home, 0, centred)
         header_layout.addWidget(right, 1)
@@ -4347,7 +4347,9 @@ class MainWindow(QMainWindow):
         self.home_page.set_data(self.history, self.activity)
         self._refresh_nav_repos()
         self._sync_nav()
-        self.sample_tag.setVisible(bool(self.sample_records))
+        self.reports_page.tabs.currentChanged.connect(lambda _i: self._update_sample_tag())
+        self.stack.currentChanged.connect(lambda _i: self._update_sample_tag())
+        self._update_sample_tag()
         saved = self.app_settings.value(THEME_KEY, "dark", type=str)
         self.set_theme(saved if saved in ("dark", "light") else "dark", save=False)
 
@@ -4385,15 +4387,6 @@ class MainWindow(QMainWindow):
         page.set_status_filter(None)
         self.show_findings()
         self._sync_nav(repo)
-
-    def search_findings(self):
-        """Search from the top bar: show every finding that matches, across all repositories."""
-        page = self.findings_page
-        page.refresh(self.history)
-        page.repo_filter.setCurrentIndex(0)
-        page.set_status_filter(None)
-        page.search.setText(self.search.text().strip())
-        self.show_findings()
 
     def _refresh_nav_repos(self):
         clear_layout(self.nav_repos)
@@ -4512,7 +4505,6 @@ class MainWindow(QMainWindow):
     SHORTCUTS = (("Ctrl + plus / Ctrl + minus", "Make everything bigger or smaller"), ("Ctrl + 0", "Back to normal size"),
                  ("Ctrl + Left / Ctrl + Right", "Back and forward between pages"),
                  ("Mouse back / forward buttons", "Back and forward between pages"),
-                 ("Enter in the search box", "Search every finding"),
                  ("Right-click a column title", "Clear the sort"))
 
     def show_shortcuts(self):
@@ -4539,6 +4531,13 @@ class MainWindow(QMainWindow):
         box.show()
         return box
 
+    def _update_sample_tag(self):
+        """The tag shows while sample scans are loaded, except on a real agent log, which is not sample data."""
+        reports = self.reports_page
+        real_log = (self.stack.currentIndex() == self.REPORTS and bool(reports.agent_runs)
+                    and reports.tabs.currentIndex() == reports.TABS.index("Agents"))
+        self.sample_tag.setVisible(bool(self.sample_records) and not real_log)
+
     def toggle_samples(self):
         self.set_samples(not self.sample_records)
 
@@ -4555,7 +4554,7 @@ class MainWindow(QMainWindow):
             samples = {id(r) for r in self.sample_records}
             self.history = [r for r in self.history if id(r) not in samples]
             self.sample_records = []
-        self.sample_tag.setVisible(bool(self.sample_records))
+        self._update_sample_tag()
         self.history_page.refresh(self.history)
         self.findings_page.refresh(self.history)
         self.reports_page.set_history(self.history)
@@ -4707,6 +4706,7 @@ class MainWindow(QMainWindow):
         self.reports_page.set_agent_runs(self.agent_runs)
         self.reports_page.show_agent_run(run.run_id)
         self.show_reports()
+        self._update_sample_tag()
         return run
 
     def show_agents(self, run_id):
