@@ -22,14 +22,14 @@ if str(ROOT) not in sys.path:
 
 from PyQt5.QtCore import QEvent, QPoint, QPointF, QRectF, QSettings, Qt, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import (
-    QBrush, QColor, QConicalGradient, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
+    QBrush, QColor, QConicalGradient, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap,
     QTextCursor, QTextFormat,
 )
 from PyQt5.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QGridLayout,
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
     QFileDialog, QMenu, QMessageBox, QPlainTextEdit, QToolTip, QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate,
-    QShortcut, QStyleOptionViewItem, QTabBar, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
+    QStyleOptionViewItem, QTabBar, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
     QSizePolicy,
 )
 
@@ -1856,12 +1856,11 @@ class HistoryPage(QWidget):
     import_requested = pyqtSignal()
     import_zip_requested = pyqtSignal()
     scan_delete_requested = pyqtSignal(int)  # index in the history, after the user confirmed
-    HEADERS = ["Name", "Model", "Mode", "Date", "Findings", "Tokens", "Duration", "", ""]
-    RENAME_COLUMN = 7
-    TRASH_COLUMN = 8
+    HEADERS = ["Name", "Model", "Mode", "Date", "Findings", "Tokens", "Duration", ""]
+    TRASH_COLUMN = 7
 
     COLUMN_FIT = {1: (180, 130), 2: (140, 100), 3: (170, 130), 4: (145, 100), 5: (130, 90), 6: (145, 100),
-                  7: (56, 56), 8: (56, 56)}
+                  7: (56, 56)}
 
     def __init__(self):
         super().__init__()
@@ -1905,7 +1904,7 @@ class HistoryPage(QWidget):
         self.summary = QLabel()
         self.summary.setObjectName("muted")
 
-        self.table = make_table(self.HEADERS, sortable=range(self.RENAME_COLUMN))
+        self.table = make_table(self.HEADERS, sortable=range(self.TRASH_COLUMN))
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.table.setColumnWidth(1, 180)
         self.table.setColumnWidth(2, 140)
@@ -1913,10 +1912,9 @@ class HistoryPage(QWidget):
         self.table.setColumnWidth(4, 145)
         self.table.setColumnWidth(5, 130)
         self.table.setColumnWidth(6, 145)
-        self.table.setColumnWidth(self.RENAME_COLUMN, 56)
         self.table.setColumnWidth(self.TRASH_COLUMN, 56)
         self.table.itemChanged.connect(self._name_typed)
-        QShortcut(QKeySequence(Qt.Key_F2), self.table, self.rename_selected, context=Qt.WidgetShortcut)
+        self._picked = None  # the scan whose name was clicked once: a second click on it starts renaming
         self._records = []
         self._sort_column = None
         self._sort_order = Qt.AscendingOrder
@@ -1985,6 +1983,7 @@ class HistoryPage(QWidget):
             )
 
         self._filling = True
+        self._picked = None
         self.table.setRowCount(0)  # drops the old buttons before new rows are built
         self.table.setRowCount(len(indexed_records))
         for row, (record_index, rec) in enumerate(indexed_records):
@@ -1996,12 +1995,6 @@ class HistoryPage(QWidget):
                     item.setData(Qt.UserRole, record_index)
                     item.setToolTip(rec.repo)
                 self.table.setItem(row, col, item)
-            pencil = QPushButton("✎")
-            pencil.setObjectName("trash")
-            pencil.setCursor(Qt.PointingHandCursor)
-            pencil.setToolTip("Rename this scan (or press F2)")
-            pencil.clicked.connect(lambda _checked=False, i=record_index: self.start_rename(i))
-            self.table.setCellWidget(row, self.RENAME_COLUMN, pencil)
             trash = QPushButton()
             trash.setObjectName("trash")
             trash.setIcon(trash_icon())
@@ -2025,10 +2018,15 @@ class HistoryPage(QWidget):
                 return item
         return None
 
-    def rename_selected(self):
-        item = self.table.item(self.table.currentRow(), 0)
-        if item is not None:
-            self.table.editItem(item)
+    def editor(self):
+        """The text box while a name is being typed, or None."""
+        focused = QApplication.focusWidget()
+        return focused if isinstance(focused, QLineEdit) and focused.parent() is self.table.viewport() else None
+
+    def finish_rename(self):
+        """Clicking away saves what was typed."""
+        if self.editor() is not None:
+            self.table.setFocus()
 
     def _name_typed(self, item):
         if self._filling or item.column() != 0:
@@ -2038,7 +2036,7 @@ class HistoryPage(QWidget):
             self.scan_renamed.emit(index, item.text().strip())
 
     def _toggle_sort(self, column):
-        if column >= self.RENAME_COLUMN:
+        if column >= self.TRASH_COLUMN:
             return
         if self._sort_column != column:
             order = Qt.AscendingOrder
@@ -2073,11 +2071,21 @@ class HistoryPage(QWidget):
             self.scan_delete_requested.emit(record_index)
 
     def _select_record(self, row, column):
-        if column >= self.RENAME_COLUMN:
+        if column >= self.TRASH_COLUMN:
             return
         item = self.table.item(row, 0)
-        if item is not None:
-            self.record_selected.emit(item.data(Qt.UserRole))
+        if item is None:
+            return
+        index = item.data(Qt.UserRole)
+        if column == 0:  # the name: first click picks it, a second click lets you type a new one
+            if self._picked == index:
+                self.table.editItem(item)
+            else:
+                self._picked = index
+                self.table.selectRow(row)
+            return
+        self._picked = None
+        self.record_selected.emit(index)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -2232,7 +2240,6 @@ class FindingsPage(QWidget):
     import_requested = pyqtSignal()
     import_zip_requested = pyqtSignal()
     finding_selected = pyqtSignal(int, str)  # index of the scan in the history, finding id
-    finding_renamed = pyqtSignal(str, str, str)  # repository, finding id, new title ("" to go back)
     ALL_SEVERITIES = "All severities"
     COLUMNS = ("ID", "Severity", "Finding", "Repository", "Location", "Status")
     SORT_FIELDS = ("id", "severity", "title", "repo", "location", "status")
@@ -2241,7 +2248,6 @@ class FindingsPage(QWidget):
 
     def __init__(self):
         super().__init__()
-        self._filling = False
         self._entries = []  # (history index, repo, finding)
         self._shown = []
         self._status = None  # a status group, or None for all
@@ -2334,11 +2340,6 @@ class FindingsPage(QWidget):
         header.setContextMenuPolicy(Qt.CustomContextMenu)
         header.customContextMenuRequested.connect(self._clear_sort)
         self.table.cellClicked.connect(self._choose)
-        self.table.itemChanged.connect(self._title_typed)
-        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.table.customContextMenuRequested.connect(self._row_menu)
-        QShortcut(QKeySequence(Qt.Key_F2), self.table, lambda: self.start_rename(self.table.currentRow()),
-                  context=Qt.WidgetShortcut)
         self.board = BoardView()
         self.board.card_clicked.connect(self.finding_selected)
         self.view = QStackedWidget()
@@ -2432,7 +2433,6 @@ class FindingsPage(QWidget):
                    reverse=self._sort_field is not None and self._sort_order == Qt.DescendingOrder)
         self._shown = shown
         self.board.set_entries(shown if board else [])
-        self._filling = True
         self.empty.setText("No findings match these filters." if self._entries else
                            "No findings yet. Start a scan or import results to see them here.")
 
@@ -2445,29 +2445,8 @@ class FindingsPage(QWidget):
                     item.setBackground(QColor(colours[0]))
                     item.setForeground(QColor(colours[1]))
                 self.table.setItem(row, col, item)
-        self._filling = False
         self.table.resizeRowsToContents()
         self.empty.setVisible(not shown)
-
-    def start_rename(self, row):
-        """Type a new title straight into the row. Enter saves, Esc cancels, an empty title restores the original."""
-        if 0 <= row < len(self._shown):
-            self.table.selectRow(row)
-            self.table.editItem(self.table.item(row, 2))
-
-    def _row_menu(self, position):
-        row = self.table.rowAt(position.y())
-        if row < 0:
-            return
-        menu = QMenu(self)
-        menu.addAction("Rename (F2)", lambda: self.start_rename(row))
-        menu.popup(self.table.viewport().mapToGlobal(position))
-
-    def _title_typed(self, item):
-        if self._filling or item.column() != 2 or not 0 <= item.row() < len(self._shown):
-            return
-        _index, repo, finding = self._shown[item.row()]
-        self.finding_renamed.emit(repo, finding.id, item.text().strip())
 
     def _choose(self, row, _column):
         if 0 <= row < len(self._shown):
@@ -2620,27 +2599,26 @@ def save_status(settings, repo, finding):
     settings.sync()
 
 
-NAMES_KEY = "names/custom"
+NAMES_KEY = "names/custom"  # names a person typed for scan runs
 
 
 def load_names(settings):
-    """{'findings': {'repo|id': title}, 'scans': {scan key: name}}: the names a person typed."""
+    """{scan key: name}: the names a person typed for scan runs."""
     try:
         data = json.loads(settings.value(NAMES_KEY, "{}", type=str) or "{}")
-    except (TypeError, ValueError):
-        data = {}
-    data = data if isinstance(data, dict) else {}
-    return {kind: {k: v for k, v in (data.get(kind) or {}).items() if isinstance(v, str)}
-            for kind in ("findings", "scans")}
+        scans = data.get("scans") or {}
+    except (TypeError, ValueError, AttributeError):
+        return {}
+    return {k: v for k, v in scans.items() if isinstance(v, str)} if isinstance(scans, dict) else {}
 
 
-def save_name(settings, kind, key, name):
+def save_name(settings, key, name):
     names = load_names(settings)
     if name:
-        names[kind][key] = name
+        names[key] = name
     else:
-        names[kind].pop(key, None)
-    settings.setValue(NAMES_KEY, json.dumps(names))
+        names.pop(key, None)
+    settings.setValue(NAMES_KEY, json.dumps({"scans": names}))
     settings.sync()
 
 
@@ -2649,15 +2627,8 @@ def scan_key(record):
     return record.source or "|".join((record.repo, record.date, record.model, record.mode))
 
 
-def set_title(finding, title):
-    """Use a custom title, or go back to the scan's own title when `title` is empty."""
-    original = finding.original_title or finding.title
-    finding.title = title or original
-    finding.original_title = original if finding.title != original else ""
-
-
 def apply_scan_name(settings, record):
-    record.name = load_names(settings)["scans"].get(scan_key(record), "")
+    record.name = load_names(settings).get(scan_key(record), "")
     return record
 
 
@@ -2665,11 +2636,8 @@ def apply_disputes(settings, repo, findings):
     """Bring back the decisions made in earlier sessions (same repo and id): disputes, accepted fixes, verifications."""
     disputes = load_disputes(settings)
     statuses = load_statuses(settings)
-    titles = load_names(settings)["findings"]
     for finding in findings:
         key = f"{repo_name(repo)}|{finding.id}"
-        if key in titles:
-            set_title(finding, titles[key])
         saved = disputes.get(key)
         if isinstance(saved, dict):
             apply_decision(finding, "Disputed", str(saved.get("reason", "")), str(saved.get("note", "")))
@@ -3062,7 +3030,6 @@ class FindingPanel(QFrame):
     Accept fix, Dispute and Verify are mocked: they change sample data only and never touch a repository.
     """
     changed = pyqtSignal()  # the finding's status or decision changed
-    rename_requested = pyqtSignal()
     resized = pyqtSignal()  # the panel's height changed (a form opened, a note appeared)
     FIX_ACCEPTED_NOTE = ("Fix accepted (sample). A real run would write tests and open a pull request. "
                          "Nothing was changed.")
@@ -3179,13 +3146,6 @@ class FindingPanel(QFrame):
         box.setSpacing(2)
         top = QHBoxLayout()
         top.addWidget(self.heading)
-        self.rename_btn = QPushButton("Rename")
-        self.rename_btn.setObjectName("link")
-        self.rename_btn.setCursor(Qt.PointingHandCursor)
-        self.rename_btn.setToolTip("Give this finding your own title.")
-        self.rename_btn.clicked.connect(self.rename_requested)
-        top.addSpacing(12)
-        top.addWidget(self.rename_btn)
         top.addStretch()
         top.addWidget(self.cwe_link)
         box.addLayout(top)
@@ -3563,7 +3523,6 @@ class ScanPage(QWidget):
     repo_chart_requested = pyqtSignal(str)  # the small burndown was clicked: show the big one for this repo
     back_requested = pyqtSignal()
     finding_changed = pyqtSignal(str, object)  # repo, finding: a decision or status changed
-    finding_renamed = pyqtSignal(str, str, str)  # repo, finding id, new title
     agents_requested = pyqtSignal(str)  # run id: show this scan's agent activity
     api_key_needed = pyqtSignal()  # a live scan needs a key: open the API settings
     live_state_changed = pyqtSignal(bool)  # a live scan started (True) or ended (False)
@@ -3653,8 +3612,6 @@ class ScanPage(QWidget):
         self.table.setColumnWidth(4, 140)
         self.table.setItemDelegate(SeverityRowDelegate(self.table))
         self.table.cellClicked.connect(self._on_row_clicked)
-        self.table.itemChanged.connect(self._title_typed)
-        self._filling = False
         header = self.table.horizontalHeader()
         header.setSectionsClickable(True)
         header.sectionClicked.connect(self._toggle_sort)
@@ -3854,7 +3811,6 @@ class ScanPage(QWidget):
         self.panel = FindingPanel(finding)
         self._show_history()
         self.panel.changed.connect(self._panel_changed)
-        self.panel.rename_requested.connect(self.rename_open_finding)
         self.panel.resized.connect(self._panel_resized)
         row = index + 1
         self.table.insertRow(row)
@@ -3919,9 +3875,7 @@ class ScanPage(QWidget):
         if finding is None:
             return
         index = self._rows.index(finding)
-        self._filling = True
         self.table.item(index, 4).setText(finding.status)
-        self._filling = False
         self.finding_changed.emit(self._scan_repo, finding)
         self._show_history()  # the window has logged the decision by now
         self._size_detail()
@@ -4221,20 +4175,7 @@ class ScanPage(QWidget):
         rows = sorted(self._findings, key=lambda f: finding_sort_key(f, self._sort_field))
         return rows[::-1] if self._sort_order == Qt.DescendingOrder else rows
 
-    def rename_open_finding(self):
-        """Type a new title into the open finding's row."""
-        if self._expanded in self._rows:
-            self.table.editItem(self.table.item(self._rows.index(self._expanded), 2))
-
-    def _title_typed(self, item):
-        if self._filling or item.column() != 2:
-            return
-        finding = self._finding_at(item.row())
-        if finding is not None and item.text().strip() != finding.title:
-            self.finding_renamed.emit(self._scan_repo, finding.id, item.text().strip())
-
     def _render_rows(self):
-        self._filling = True
         self._rows = self._sorted_findings()
         self.table.setRowCount(len(self._rows))
         for row, f in enumerate(self._rows):
@@ -4246,7 +4187,6 @@ class ScanPage(QWidget):
                     item.setForeground(QColor(colours[1]))
                 self.table.setItem(row, col, item)
         self.table.resizeRowsToContents()
-        self._filling = False
 
     def retheme(self):
         """Draw the findings again in the current theme's colors, keeping the open details."""
@@ -4484,8 +4424,6 @@ class MainWindow(QMainWindow):
         self.history_page.import_requested.connect(self.import_results)
         self.history_page.import_zip_requested.connect(self.import_results_zip)
         self.history_page.scan_renamed.connect(self.rename_scan)
-        self.findings_page.finding_renamed.connect(self.rename_finding)
-        self.scan_page.finding_renamed.connect(self.rename_finding)
         for button in self.findings_page.view_buttons.values():
             button.clicked.connect(lambda _c=False: self._sync_nav())
         self.history_page.scan_delete_requested.connect(self.delete_scan)
@@ -4565,33 +4503,12 @@ class MainWindow(QMainWindow):
             return
         record = self.history[index]
         record.name = "" if name == record.repo else name
-        save_name(self.app_settings, "scans", scan_key(record), record.name)
+        save_name(self.app_settings, scan_key(record), record.name)
         QTimer.singleShot(0, self._after_rename)  # after the editor has closed
-
-    def rename_finding(self, repo, finding_id, title):
-        """Give a finding your own title, in every scan of that repository."""
-        found = False
-        for record in self.history:
-            if record.repo == repo:
-                for finding in record.findings:
-                    if finding.id == finding_id:
-                        set_title(finding, title)
-                        custom = finding.title if finding.original_title else ""
-                        found = True
-        for finding in self.scan_page._findings:
-            if self.scan_page._scan_repo == repo and finding.id == finding_id:
-                set_title(finding, title)
-                custom = finding.title if finding.original_title else ""
-                found = True
-        if found:
-            save_name(self.app_settings, "findings", f"{repo_name(repo)}|{finding_id}", custom)
-            QTimer.singleShot(0, self._after_rename)
 
     def _after_rename(self):
         self.history_page.refresh(self.history)
-        self.findings_page.refresh(self.history)
         self.home_page.set_data(self.history, self.activity)
-        self.scan_page.retheme()  # redraws the open scan's rows with the new titles
 
     def _refresh_nav_repos(self):
         clear_layout(self.nav_repos)
@@ -5063,6 +4980,10 @@ class MainWindow(QMainWindow):
             popover.close()
 
     def eventFilter(self, obj, event):
+        if event.type() == QEvent.MouseButtonPress and isinstance(obj, QWidget):
+            editor = self.history_page.editor()
+            if editor is not None and obj is not editor and obj.parent() is not editor:
+                self.history_page.finish_rename()
         if THEME["name"] == "light" and event.type() in (QEvent.StyleChange, QEvent.Polish) \
                 and isinstance(obj, QWidget) and obj.styleSheet():
             theme_widget(obj)

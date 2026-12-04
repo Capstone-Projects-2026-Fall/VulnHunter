@@ -38,7 +38,6 @@ class Finding:
     @property
     def issue_url(self):
         return f"{ISSUES_URL}/{self.issue}" if self.issue else ""
-    original_title: str = ""  # the scan's own title, kept while a custom one is shown
 
 
 @dataclass

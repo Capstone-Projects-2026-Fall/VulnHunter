@@ -241,51 +241,54 @@ def test_new_scan_is_on_the_home_page_and_in_the_sidebar_and_cards_have_no_lette
     assert card.findChildren(gui.QLabel)[0] is card.name  # the name comes first: no initial in a box
 
 
-def test_a_renamed_scan_run_and_finding_keep_their_names_after_a_restart(qapp, tmp_path):
-    ini = str(tmp_path / "r.ini")
+def click_cell(table, row, column):
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtTest import QTest
+    QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=table.visualItemRect(table.item(row, column)).center())
+    QApplication.processEvents()
+
+
+def runs_window(qapp, ini):
     window = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
-    runs = window.history_page
+    window.resize(1500, 900)
+    window.show()
     window.show_history()
+    qapp.processEvents()
+    return window
+
+
+def test_clicking_a_scan_name_twice_renames_it_and_clicking_away_saves(qapp, tmp_path):
+    ini = str(tmp_path / "r.ini")
+    window = runs_window(qapp, ini)
+    runs = window.history_page
     repo = window.history[0].repo
-    item = runs.start_rename(0)
-    assert item.text() == repo
-    item.setText("Friday release check")
+    click_cell(runs.table, 0, 0)  # first click only picks the row
+    assert runs.editor() is None and window.stack.currentIndex() == window.RUNS
+    click_cell(runs.table, 0, 0)  # second click: type a new name
+    editor = runs.editor()
+    assert editor is not None and editor.text() == repo
+    editor.setText("Friday release check")
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtTest import QTest
+    QTest.mouseClick(runs.title, Qt.LeftButton)  # click away, on something that cannot take focus
+    qapp.processEvents()
     qapp.processEvents()
     assert window.history[0].name == "Friday release check" and window.history[0].repo == repo
+    assert runs.table.item(0, 0).text() == "Friday release check"
 
-    window.show_findings()
-    page = window.findings_page
-    original = page._shown[0][2].title
-    finding_id, finding_repo = page._shown[0][2].id, page._shown[0][1]
-    page.table.item(0, 2).setText("Shell injection in the downloader")
-    qapp.processEvents()
-    assert any(page.table.item(r, 2).text() == "Shell injection in the downloader" for r in range(page.table.rowCount()))
-
-    again = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
+    again = runs_window(qapp, ini)
     assert again.history[0].name == "Friday release check"
-    again.show_history()
-    assert "Friday release check" in [again.history_page.table.item(r, 0).text()
-                                      for r in range(again.history_page.table.rowCount())]
-    found = [f for r in again.history if r.repo == finding_repo for f in r.findings if f.id == finding_id]
-    assert found and all(f.title == "Shell injection in the downloader" for f in found)
-
-    again.rename_finding(finding_repo, finding_id, "")  # an empty title restores the scan's own
-    assert all(f.title == original for f in found)
-    again.rename_scan(0, "")
+    again.rename_scan(0, "")  # an empty name goes back to the repository name
+    qapp.processEvents()
     assert again.history[0].name == ""
 
 
-def test_a_finding_can_be_renamed_from_its_open_details(qapp, tmp_path):
-    window = MainWindow(settings=QSettings(str(tmp_path / "p.ini"), QSettings.IniFormat))
-    window.home_page.rows_shown()[1].click()
-    page = window.scan_page
-    finding_id = page.panel.finding.id
-    page.panel.rename_btn.click()
-    row = page._rows.index(page._expanded)
-    page.table.item(row, 2).setText("My own title")
-    qapp.processEvents()
-    qapp.processEvents()
-    shown = [page.table.item(r, 2).text() for r in range(page.table.rowCount()) if page.table.item(r, 2)]
-    assert "My own title" in shown
-    window.show_home()
-    assert f"{finding_id}  My own title" in [r.title.text() for r in window.home_page.rows_shown()]
+def test_other_columns_still_open_the_scan_and_there_are_no_rename_buttons(qapp, tmp_path):
+    window = runs_window(qapp, str(tmp_path / "o.ini"))
+    runs = window.history_page
+    assert runs.table.columnCount() == 8 and not hasattr(runs, "RENAME_COLUMN")
+    click_cell(runs.table, 0, 1)
+    assert window.stack.currentIndex() == window.SCAN
+    assert not hasattr(window.findings_page, "start_rename")
+    window.home_page.rows_shown()[0].click()
+    assert not hasattr(window.scan_page.panel, "rename_btn")
