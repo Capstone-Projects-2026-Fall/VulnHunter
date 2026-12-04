@@ -91,9 +91,7 @@ def test_long_lists_say_how_many_more(qapp):
 def test_sidebar_navigates_and_highlights_where_you_are(qapp, tmp_path):
     window = MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
     assert window.nav["For you"].isChecked()
-    window.nav["Board"].click()
-    assert window.stack.currentIndex() == window.FINDINGS and window.findings_page.view.currentIndex() == 1
-    assert window.nav["Board"].isChecked() and not window.nav["For you"].isChecked()
+    assert "Board" not in window.nav  # the board is the List | Board switch on Findings
     window.nav["Findings"].click()
     assert window.findings_page.view.currentIndex() == 0 and window.nav["Findings"].isChecked()
     window.nav["Scan runs"].click()
@@ -230,12 +228,12 @@ def test_the_help_menu_has_getting_started_shortcuts_samples_and_about(qapp, tmp
     assert "Ctrl + 0" in keys and "Ctrl + Left / Ctrl + Right" in keys
 
 
-def test_new_scan_is_on_the_home_page_and_in_the_sidebar_and_cards_have_no_letter_box(qapp, tmp_path):
+def test_new_scan_is_in_the_sidebar_once_and_cards_have_no_letter_box(qapp, tmp_path):
     window = MainWindow(settings=QSettings(str(tmp_path / "n2.ini"), QSettings.IniFormat))
-    for button in (window.home_page.new_scan_btn, window.side_new_scan):
-        window.show_home()
-        button.click()
-        assert window.stack.currentIndex() == window.SCAN
+    assert not hasattr(window.home_page, "new_scan_btn")
+    window.side_new_scan.click()
+    assert window.stack.currentIndex() == window.SCAN
+    window.show_home()
     card = window.home_page.repo_cards.itemAt(0).widget()
     assert card.objectName() == "repoCard"
     assert card.findChildren(gui.QLabel)[0] is card.name  # the name comes first: no initial in a box

@@ -808,21 +808,12 @@ class HomePage(QWidget):
 
         welcome = QLabel("Welcome back, dev")
         welcome.setObjectName("homeSection")
-        self.new_scan_btn = QPushButton("+  New scan")
-        self.new_scan_btn.setObjectName("primary")
-        self.new_scan_btn.setCursor(Qt.PointingHandCursor)
-        self.new_scan_btn.setToolTip("Start a new scan of a repository.")
-        self.new_scan_btn.clicked.connect(self.new_scan_requested.emit)
-        top = QHBoxLayout()
-        top.addWidget(welcome)
-        top.addStretch()
-        top.addWidget(self.new_scan_btn)
 
         content = QWidget()
         layout = QVBoxLayout(content)
         layout.setContentsMargins(40, 28, 40, 32)
         layout.setSpacing(16)
-        layout.addLayout(top)
+        layout.addWidget(welcome)
         layout.addWidget(self.getting_started)
         layout.addLayout(repos_head)
         layout.addLayout(self.repo_cards)
@@ -4368,7 +4359,7 @@ class MainWindow(QMainWindow):
         side.addWidget(self.side_new_scan)
         side.addSpacing(10)
         for name, action in (("For you", self.show_home), ("Findings", self.show_findings_list),
-                             ("Board", self.show_board), ("Scan runs", self.show_history),
+                             ("Scan runs", self.show_history),
                              ("Reports", self.show_reports)):
             button = QPushButton(name)
             button.setObjectName("navItem")
@@ -4529,7 +4520,7 @@ class MainWindow(QMainWindow):
         page = self.findings_page
         current = {self.HOME: "For you", self.REPORTS: "Reports", self.RUNS: "Scan runs"}.get(index)
         if index == self.FINDINGS:
-            current = "Board" if page.view.currentIndex() == 1 else "Findings"
+            current = "Findings"
             if repo is None and page.repo_filter.currentText() != ALL_REPOS:
                 repo = page.repo_filter.currentText()
         if repo is not None:
