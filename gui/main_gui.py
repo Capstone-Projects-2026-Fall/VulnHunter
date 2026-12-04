@@ -56,26 +56,18 @@ SAMPLES_BY_DEFAULT = False  # a new user starts with an empty workspace; the tes
 THEME_KEY = "ui/theme"
 THEME = {"name": "dark"}
 LIGHT_COLORS = {
-    # surfaces
-    "#0A1424": "#FFFFFF", "#0F1C31": "#FFFFFF", "#0C182A": "#F7F8F9", "#0B1627": "#F7F8F9", "#08111F": "#F7F8F9",
-    "#13233C": "#F1F2F4", "#19304F": "#DCDFE4", "#0C1829": "#F1F2F4", "#13253F": "#F1F2F4", "#173553": "#E9F2FF",
-    "#0D2646": "#E9F2FF", "#1E3A5C": "#DCDFE4", "#16304F": "#E9F2FF", "#1C2A44": "#E9F2FF",
-    # lines
-    "#1B2F4B": "#DFE1E6", "#223A5A": "#C1C7D0", "#16273F": "#DFE1E6", "#15263F": "#EBECF0", "#243B5C": "#DFE1E6",
-    "#2C4A73": "#8590A2", "#2A4468": "#C1C7D0",
-    # text
-    "#E6EEF8": "#172B4D", "#F1F6FD": "#172B4D", "#D5E1F2": "#172B4D", "#C9D6E8": "#44546F", "#8CA3C0": "#626F86",
-    "#9FB3CC": "#626F86", "#9FB4D0": "#626F86", "#7F93AD": "#626F86", "#6B7F99": "#8590A2", "#52647B": "#8590A2",
-    "#3E5677": "#A5ADBA", "#B7C6DD": "#0055CC",
-    # accent
-    "#38BDF8": "#0C66E4", "#7DD3FC": "#0055CC", "#7CC4FF": "#0C66E4", "#05101F": "#FFFFFF",
-    # status and severity
-    "#F87171": "#C9372C", "#F5C451": "#946F00", "#A78BFA": "#6E5DC6", "#4ADE80": "#22A06B", "#FB923C": "#C25100",
-    "#F472B6": "#AE4787", "#86EFAC": "#216E4E", "#164A38": "#DCFFF1",
-    "#4A1220": "#FFD5D2", "#F0444F": "#AE2E24", "#5E1F24": "#FFECEB", "#FF9494": "#C9372C",
-    "#5A3A14": "#FFF3E0", "#FFB35C": "#A54800", "#54481A": "#FFF7D6", "#FFE08A": "#7F5F01",
-    # banners and highlights
-    "#2A1010": "#FFECEB", "#6B2A2A": "#FD9891", "#2A2410": "#FFF7D6", "#6B5A1F": "#E2B203", "#0F2A1C": "#DCFFF1",
+    # dark (graphite): light (paper)
+    "#141415": "#FAFAFA", "#19191B": "#FFFFFF", "#0F0F10": "#F2F2F2", "#111112": "#F6F6F6",
+    "#17171A": "#F6F6F7", "#222224": "#F1F1F1", "#2C2C30": "#E4E6E6", "#26262A": "#E7E9E9",
+    "#242427": "#EEF0F0", "#2A2A2D": "#DFE2E2", "#28282A": "#E6E6E6", "#333336": "#D6D6D6",
+    "#47474C": "#9A9A9A", "#EDEDED": "#171717", "#C4C4C8": "#3A3A3A", "#A8A8AD": "#4D4D4D",
+    "#85858B": "#6F6F6F", "#66666B": "#8A8A8A", "#505055": "#ABABAB", "#6CB6FF": "#0B6B66",
+    "#96CBFF": "#095752", "#8CC5FF": "#0B6B66", "#0B1220": "#FFFFFF", "#4F1D20": "#F9D2CF",
+    "#FF5C61": "#8C1D18", "#3E2022": "#FDE7E6", "#FF8F92": "#A3231C", "#3D2A1A": "#FDEBDD",
+    "#F2A65A": "#9A4A00", "#38301F": "#FBF0CF", "#E9BD62": "#7A5600", "#F87171": "#C9372C",
+    "#F5C451": "#946F00", "#A78BFA": "#6E5DC6", "#4ADE80": "#22A06B", "#FB923C": "#C25100",
+    "#F472B6": "#AE4787", "#86EFAC": "#216E4E", "#164A38": "#DCFFF1", "#2A1010": "#FFECEB",
+    "#6B2A2A": "#FD9891", "#2A2410": "#FFF7D6", "#6B5A1F": "#E2B203", "#0F2A1C": "#DCFFF1",
     "#1F5A38": "#4BCE97", "#3B2A12": "#FFF7D6", "#1B1405": "#1B1405",
 }
 _HEX = re.compile(r"#[0-9A-Fa-f]{6}\b")
@@ -93,7 +85,7 @@ def themed(css):
     if THEME["name"] != "light" or not css:
         return css
     css = _HEX.sub(lambda m: LIGHT_COLORS.get(m.group(0).upper(), m.group(0)), css)
-    return css.replace("rgba(56, 189, 248,", "rgba(12, 102, 228,").replace("rgba(56,189,248,", "rgba(12,102,228,")
+    return css.replace("rgba(108, 182, 255,", "rgba(11, 107, 102,")
 
 
 class QColor(QColor):  # noqa: F811  every color painted by the app follows the theme
@@ -133,142 +125,142 @@ from gui.scan_runner import is_repo_url, scan_metadata
 
 STYLE = """
 QWidget {
-    color: #E6EEF8; font-size: 17px;
+    color: #EDEDED; font-size: 17px;
     font-family: "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Inter", "Helvetica Neue", Arial, sans-serif;
 }
-QMainWindow, QWidget#root { background: #0A1424; }
-QDialog, QMessageBox { background: #0F1C31; }
-QToolTip { background: #13233C; color: #E6EEF8; border: 1px solid #223A5A; padding: 4px 8px; }
-QFrame#header { background: #0F1C31; border: 0; border-bottom: 1px solid #1B2F4B; }
-QFrame#sidebar { background: #0C182A; border: 0; border-right: 1px solid #1B2F4B; }
+QMainWindow, QWidget#root { background: #141415; }
+QDialog, QMessageBox { background: #19191B; }
+QToolTip { background: #222224; color: #EDEDED; border: 1px solid #333336; padding: 4px 8px; }
+QFrame#header { background: #0F0F10; border: 0; border-bottom: 1px solid #28282A; }
+QFrame#sidebar { background: #0F0F10; border: 0; border-right: 1px solid #28282A; }
 QPushButton#navItem {
-    background: transparent; border: 0; border-radius: 3px; text-align: left; padding: 8px 12px;
-    color: #C9D6E8; font-size: 17px;
+    background: transparent; border: 0; border-radius: 8px; text-align: left; padding: 8px 12px;
+    color: #C4C4C8; font-size: 17px;
 }
-QPushButton#navItem:hover { background: #13253F; }
-QPushButton#navItem:checked { background: #173553; color: #7CC4FF; font-weight: 600; }
+QPushButton#navItem:hover { background: #222224; }
+QPushButton#navItem:checked { background: #26262A; color: #EDEDED; font-weight: 600; }
 QPushButton#navRepo {
-    background: transparent; border: 0; border-radius: 3px; text-align: left; padding: 6px 12px 6px 20px;
-    color: #C9D6E8; font-size: 16px;
+    background: transparent; border: 0; border-radius: 8px; text-align: left; padding: 6px 12px 6px 20px;
+    color: #C4C4C8; font-size: 16px;
 }
-QPushButton#navRepo:hover { background: #13253F; }
-QPushButton#navRepo:checked { background: #173553; color: #7CC4FF; }
-QLabel#navSection { color: #8CA3C0; font-size: 14px; font-weight: 600; padding: 14px 12px 4px 12px; }
-QFrame#card { background: #0F1C31; border: 1px solid #1B2F4B; border-radius: 8px; }
+QPushButton#navRepo:hover { background: #222224; }
+QPushButton#navRepo:checked { background: #26262A; color: #EDEDED; font-weight: 600; }
+QLabel#navSection { color: #A8A8AD; font-size: 14px; font-weight: 600; padding: 14px 12px 4px 12px; }
+QFrame#card { background: #19191B; border: 1px solid #28282A; border-radius: 12px; }
 QFrame#card QLabel { background: transparent; }
-QFrame#card[hover="true"] { border: 1px solid #2C4A73; }
-QFrame#popupCard { background: #0F1C31; border: 1px solid #2A4468; border-radius: 8px; }
+QFrame#card[hover="true"] { border: 1px solid #47474C; }
+QFrame#popupCard { background: #19191B; border: 1px solid #47474C; border-radius: 8px; }
 QFrame#popupCard QLabel { background: transparent; }
-QLabel#severityHeading { font-size: 15px; font-weight: 600; color: #8CA3C0; }
+QLabel#severityHeading { font-size: 15px; font-weight: 600; color: #A8A8AD; }
 QLabel#severityHeadline { font-size: 16px; font-weight: 600; }
 QLabel#severityDetail { font-size: 16px; }
 QLabel#statsTitle { font-size: 30px; font-weight: 600; }
 QLabel#cardValue { font-size: 30px; font-weight: 600; }
 QPushButton#home {
-    background: transparent; border: 0; color: #E6EEF8; font-size: 28px;
-    font-weight: 700; padding: 0 8px; text-align: center; min-height: 48px;
+    background: transparent; border: 0; color: #EDEDED; font-size: 28px;
+    font-weight: 600; padding: 0 8px; text-align: center; min-height: 48px;
 }
 QPushButton#backNavigation, QPushButton#forwardNavigation {
-    background: transparent; border: 0; color: #E6EEF8;
+    background: transparent; border: 0; color: #EDEDED;
     font-size: 20px; padding: 0; min-width: 32px; max-width: 32px;
 }
 QPushButton#backNavigation:hover, QPushButton#forwardNavigation:hover {
-    color: #38BDF8;
+    color: #6CB6FF;
 }
 QPushButton#backNavigation:disabled, QPushButton#forwardNavigation:disabled {
-    color: #52647B; background: transparent;
+    color: #66666B; background: transparent;
 }
 QLabel#title { font-size: 30px; font-weight: 600; }
-QLabel#muted { color: #8CA3C0; }
+QLabel#muted { color: #A8A8AD; }
 QLabel#statusPill {
-    font-size: 15px; font-weight: 600; padding: 5px 12px; border-radius: 3px;
-    border: 1px solid #223A5A; background: #0D2646; color: #9FB3CC;
+    font-size: 15px; font-weight: 600; padding: 5px 12px; border-radius: 8px;
+    border: 1px solid #333336; background: #242427; color: #A8A8AD;
 }
 QLabel#statusPill[state="off"] { color: #F5C451; border-color: #6B5A1F; background: #2A2410; }
 QLabel#statusPill[state="ok"] { color: #4ADE80; border-color: #1F5A38; background: #0F2A1C; }
 QLabel#statusPill[state="error"] { color: #F87171; border-color: #6B2A2A; background: #2A1010; }
-QLabel#statusPill[hover="true"] { border-color: #E6EEF8; }
+QLabel#statusPill[hover="true"] { border-color: #EDEDED; }
 QLabel#sampleTag {
-    font-size: 14px; color: #9FB3CC; border: 1px solid #223A5A; border-radius: 3px;
+    font-size: 14px; color: #A8A8AD; border: 1px solid #333336; border-radius: 8px;
     padding: 3px 10px; background: transparent;
 }
 QPushButton#iconButton {
-    background: transparent; border: 0; color: #9FB3CC; font-size: 24px; padding: 0;
+    background: transparent; border: 0; color: #A8A8AD; font-size: 24px; padding: 0;
     min-width: 36px; max-width: 36px;
 }
-QPushButton#iconButton:hover { color: #38BDF8; background: transparent; }
+QPushButton#iconButton:hover { color: #6CB6FF; background: transparent; }
 QPushButton#roundButton {
-    background: transparent; border: 1px solid #2C4A73; border-radius: 18px; color: #9FB3CC; font-size: 18px;
+    background: transparent; border: 1px solid #47474C; border-radius: 18px; color: #A8A8AD; font-size: 18px;
     padding: 0; min-width: 36px; max-width: 36px; min-height: 36px; max-height: 36px;
 }
-QPushButton#roundButton:hover { border-color: #38BDF8; color: #38BDF8; background: #13253F; }
+QPushButton#roundButton:hover { border-color: #6CB6FF; color: #6CB6FF; background: #222224; }
 QPushButton#roundButton:pressed, QPushButton#roundButton[open="true"] {
-    background: #173553; border-color: #38BDF8; color: #7CC4FF;
+    background: #26262A; border-color: #6CB6FF; color: #8CC5FF;
 }
-QMenu { background: #13233C; border: 1px solid #223A5A; border-radius: 6px; padding: 4px 0; }
-QMenu::item { padding: 8px 24px 8px 16px; color: #E6EEF8; }
-QMenu::item:selected { background: #173553; color: #E6EEF8; }
-QMenu::separator { height: 1px; background: #223A5A; margin: 4px 0; }
+QMenu { background: #222224; border: 1px solid #333336; border-radius: 6px; padding: 4px 0; }
+QMenu::item { padding: 8px 24px 8px 16px; color: #EDEDED; }
+QMenu::item:selected { background: #26262A; color: #EDEDED; }
+QMenu::separator { height: 1px; background: #333336; margin: 4px 0; }
 QMenu::indicator { width: 14px; height: 14px; margin-left: 6px; }
-QPushButton#trash { background: transparent; border: 0; border-radius: 3px; padding: 4px; }
+QPushButton#trash { background: transparent; border: 0; border-radius: 8px; padding: 4px; }
 QPushButton#trash:hover { background: rgba(248, 113, 113, 0.18); }
 QPushButton#chip {
-    background: transparent; border: 1px solid #243B5C; border-radius: 3px; padding: 5px 14px; color: #9FB3CC;
+    background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 5px 14px; color: #A8A8AD;
 }
-QPushButton#chip:hover { border-color: #38BDF8; }
-QPushButton#chip:checked { background: rgba(56, 189, 248, 0.16); border-color: #38BDF8; color: #38BDF8; }
+QPushButton#chip:hover { background: #222224; }
+QPushButton#chip:checked { background: #26262A; color: #EDEDED; font-weight: 600; }
 QLabel#popupTitle { font-size: 24px; font-weight: 600; }
 QLabel#phrase { font-size: 20px; font-weight: 500; }
 QPushButton#link {
-    background: transparent; border: 0; padding: 0; color: #38BDF8; text-decoration: underline;
+    background: transparent; border: 0; padding: 0; color: #6CB6FF; text-decoration: underline;
 }
-QPushButton#link:hover { color: #7DD3FC; background: transparent; }
+QPushButton#link:hover { color: #96CBFF; background: transparent; }
 QCheckBox { background: transparent; spacing: 8px; }
 QTabBar::tab {
-    background: transparent; color: #8CA3C0; padding: 8px 12px; margin-right: 8px; border: 0;
+    background: transparent; color: #A8A8AD; padding: 8px 12px; margin-right: 8px; border: 0;
     border-bottom: 2px solid transparent;
 }
-QTabBar::tab:selected { color: #E6EEF8; border-bottom: 2px solid #38BDF8; }
-QTabBar::tab:hover { color: #E6EEF8; }
+QTabBar::tab:selected { color: #EDEDED; border-bottom: 2px solid #6CB6FF; }
+QTabBar::tab:hover { color: #EDEDED; }
 QLineEdit, QComboBox {
-    background: #0F1C31; border: 1px solid #223A5A; border-radius: 3px; padding: 6px 10px; min-height: 24px;
+    background: #19191B; border: 1px solid #333336; border-radius: 8px; padding: 6px 10px; min-height: 24px;
 }
-QLineEdit:focus, QComboBox:focus { border: 1px solid #38BDF8; }
+QLineEdit:focus, QComboBox:focus { border: 1px solid #6CB6FF; }
 QComboBox QAbstractItemView {
-    background: #0F1C31; color: #E6EEF8; selection-background-color: #173553;
-    selection-color: #E6EEF8; border: 1px solid #223A5A; outline: 0;
+    background: #19191B; color: #EDEDED; selection-background-color: #26262A;
+    selection-color: #EDEDED; border: 1px solid #333336; outline: 0;
 }
 QPushButton {
-    background: #13233C; border: 1px solid #223A5A; border-radius: 3px; padding: 6px 16px; min-height: 24px;
+    background: #222224; border: 1px solid #333336; border-radius: 8px; padding: 6px 16px; min-height: 24px;
 }
-QPushButton:hover { background: #19304F; }
-QPushButton:disabled { color: #6B7F99; background: #0C1829; border-color: #16273F; }
-QPushButton#primary { background: #38BDF8; color: #05101F; border: 0; font-weight: 600; }
-QPushButton#primary:hover { background: #7DD3FC; }
-QPushButton#primary:disabled { background: #1E3A5C; color: #6B7F99; }
+QPushButton:hover { background: #2C2C30; }
+QPushButton:disabled { color: #85858B; background: #222224; border-color: #28282A; }
+QPushButton#primary { background: #6CB6FF; color: #0B1220; border: 0; font-weight: 600; }
+QPushButton#primary:hover { background: #96CBFF; }
+QPushButton#primary:disabled { background: #2A2A2D; color: #85858B; }
 QTableWidget {
-    background: #0F1C31; border: 1px solid #1B2F4B; border-radius: 6px;
-    gridline-color: transparent; selection-background-color: #173553;
-    selection-color: #E6EEF8; outline: 0;
+    background: #19191B; border: 1px solid #28282A; border-radius: 6px;
+    gridline-color: transparent; selection-background-color: #26262A;
+    selection-color: #EDEDED; outline: 0;
 }
-QTableWidget::item { padding: 10px 10px; border-bottom: 1px solid #15263F; }
-QTableWidget::item:selected { background: #173553; color: #E6EEF8; }
-QHeaderView { background: #0F1C31; border: 0; }
+QTableWidget::item { padding: 10px 10px; border-bottom: 1px solid #28282A; }
+QTableWidget::item:selected { background: #26262A; color: #EDEDED; }
+QHeaderView { background: #19191B; border: 0; }
 QHeaderView::section {
-    background: transparent; color: #8CA3C0; border: 0; border-bottom: 1px solid #1B2F4B;
+    background: transparent; color: #A8A8AD; border: 0; border-bottom: 1px solid #28282A;
     padding: 10px 10px; font-weight: 600; font-size: 15px;
 }
 QHeaderView::up-arrow, QHeaderView::down-arrow { image: none; width: 0; height: 0; }
 QTableCornerButton::section { background: transparent; border: 0; }
 QPlainTextEdit {
-    background: #08111F; border: 1px solid #1B2F4B; border-radius: 3px; color: #D5E1F2;
+    background: #111112; border: 1px solid #28282A; border-radius: 8px; color: #EDEDED;
     padding: 8px 10px; font-size: 15px;
     font-family: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
 }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
-QScrollBar::handle:vertical { background: #223A5A; border-radius: 4px; min-height: 28px; }
+QScrollBar::handle:vertical { background: #333336; border-radius: 4px; min-height: 28px; }
 QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
-QScrollBar::handle:horizontal { background: #223A5A; border-radius: 4px; min-width: 28px; }
+QScrollBar::handle:horizontal { background: #333336; border-radius: 4px; min-width: 28px; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 """
 
@@ -278,14 +270,14 @@ HOME_BUTTON_PX = 28  # the VulnHunter logo button in the header; keeps its size 
 
 # Severity colours: (row background, text). Shared by the findings list, the tracker and the result card.
 SEVERITY_COLORS = {
-    "High+": ("#4A1220", "#F0444F"),  # dark red: a deeper red than High, in the rows and the counts
-    "High": ("#5E1F24", "#FF9494"),  # red
-    "Medium": ("#5A3A14", "#FFB35C"),  # orange
-    "Low": ("#54481A", "#FFE08A"),  # yellow
-    "Informational": ("#1C2A44", "#B7C6DD"),  # blue-grey
+    "High+": ("#4F1D20", "#FF5C61"),  # dark red: a deeper red than High, in the rows and the counts
+    "High": ("#3E2022", "#FF8F92"),  # red
+    "Medium": ("#3D2A1A", "#F2A65A"),  # orange
+    "Low": ("#38301F", "#E9BD62"),  # yellow
+    "Informational": ("#242427", "#C4C4C8"),  # blue-grey
 }
 # Closed findings (Verified, Merged, Disputed) are muted so open work stands out; their severity stays visible.
-CLOSED_ROW = ("#111D30", "#7F93AD")  # background, text
+CLOSED_ROW = ("#17171A", "#85858B")  # background, text
 CLOSED_DONE_STATUS = "#4ADE80"  # Verified / Merged in the status cell
 PREFERRED_WINDOW_SIZE = (1360, 920)
 
@@ -321,7 +313,7 @@ def trash_icon():
     pixmap.fill(Qt.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.Antialiasing)
-    pen = QPen(QColor("#9FB3CC"), 1.5)
+    pen = QPen(QColor("#A8A8AD"), 1.5)
     pen.setCapStyle(Qt.RoundCap)
     pen.setJoinStyle(Qt.RoundJoin)
     painter.setPen(pen)
@@ -393,7 +385,7 @@ class SortHeader(QHeaderView):
             arrow.lineTo(cx + 4.5, cy - 2.5)
             arrow.lineTo(cx, cy + 3)
         arrow.closeSubpath()
-        painter.setBrush(QColor("#7CC4FF") if order is not None else QColor("#3E5677"))
+        painter.setBrush(QColor("#8CC5FF") if order is not None else QColor("#505055"))
         painter.drawPath(arrow)
         painter.restore()
 
@@ -509,10 +501,10 @@ def style_finding_item(item, finding, column):
     """Neutral rows: severity shows as a badge in column 1, and closed findings are muted."""
     closed = is_closed(finding)
     if column == 1:
-        colours = ("#1C2A44", "#8CA3C0") if closed else SEVERITY_COLORS.get(finding.severity, ("#1C2A44", "#B7C6DD"))
+        colours = ("#242427", "#A8A8AD") if closed else SEVERITY_COLORS.get(finding.severity, ("#242427", "#C4C4C8"))
         item.setData(BADGE_ROLE, colours)
     if closed:
-        item.setForeground(QColor("#6B7F99"))
+        item.setForeground(QColor("#85858B"))
     else:
         item.setData(Qt.ForegroundRole, None)
 
@@ -523,6 +515,9 @@ class SeverityRowDelegate(QStyledItemDelegate):
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
         title = index.model().headerData(index.column(), Qt.Horizontal)
+        if title in ("Location", "ID"):
+            option.font.setFamilies(["Cascadia Mono", "Consolas", "monospace"])
+            option.font.setPixelSize(max(12, option.fontMetrics.height() * 2 // 3))
         if title in ("Location", "Repository"):  # long paths may break after slashes, dots and underscores
             option.text = breakable(option.text)
 
@@ -554,7 +549,7 @@ class SeverityRowDelegate(QStyledItemDelegate):
             painter.restore()
         if selected:
             painter.save()
-            painter.setPen(QPen(QColor("#E6EEF8"), 2))
+            painter.setPen(QPen(QColor("#EDEDED"), 2))
             r = option.rect
             painter.drawLine(r.left(), r.top() + 1, r.right(), r.top() + 1)
             painter.drawLine(r.left(), r.bottom() - 1, r.right(), r.bottom() - 1)
@@ -610,34 +605,34 @@ class SeverityTracker(QFrame):
 
 HOME_QSS = """
 #homePage {
-    background: #0a1424;
+    background: #141415;
     font-family: "Segoe UI Variable Display", "Segoe UI", "Inter", sans-serif;
 }
 #homePage QLabel { background: transparent; }
 
-#homeSection { font-size: 20px; font-weight: 700; color: #f1f6fd; }
-#homeWelcome { font-size: 40px; font-weight: 700; color: #f1f6fd; }
-#homeMuted     { font-size: 16px; color: #9fb4d0; }
-#repoName      { font-size: 18px; font-weight: 700; color: #f1f6fd; }
-QFrame#homeCard { background: #0f1c31; border: 1px solid #1b2f4b; border-radius: 6px; }
-QFrame#homeCard[hover="true"] { border: 1px solid #2c4a73; background: #13253f; }
-QFrame#repoCard { background: #13233c; border: 1px solid #243b5c; border-radius: 8px; }
-QFrame#repoCard[hover="true"] { border: 1px solid #38bdf8; }
+#homeSection { font-size: 20px; font-weight: 600; color: #EDEDED; }
+#homeWelcome { font-size: 40px; font-weight: 600; color: #EDEDED; }
+#homeMuted     { font-size: 16px; color: #A8A8AD; }
+#repoName      { font-size: 18px; font-weight: 600; color: #EDEDED; }
+QFrame#homeCard { background: #19191B; border: 1px solid #28282A; border-radius: 6px; }
+QFrame#homeCard[hover="true"] { border: 1px solid #47474C; background: #222224; }
+QFrame#repoCard { background: #19191B; border: 1px solid #333336; border-radius: 8px; }
+QFrame#repoCard[hover="true"] { border: 1px solid #6CB6FF; }
 QPushButton#homeRow {
-    background: transparent; border: 0; border-bottom: 1px solid #15263f; border-radius: 0;
+    background: transparent; border: 0; border-bottom: 1px solid #28282A; border-radius: 0;
     text-align: left; padding: 0;
 }
-QPushButton#homeRow:hover { background: #13253f; }
+QPushButton#homeRow:hover { background: #222224; }
 QPushButton#homeLink {
-    background: transparent; border: 0; padding: 0; color: #38bdf8; font-size: 16px; font-weight: 600;
+    background: transparent; border: 0; padding: 0; color: #6CB6FF; font-size: 16px; font-weight: 600;
 }
-QPushButton#homeLink:hover { color: #7dd3fc; }
-QTabBar#forYouTabs { background: #0f1c31; border-radius: 4px; }
+QPushButton#homeLink:hover { color: #96CBFF; }
+QTabBar#forYouTabs { background: #19191B; border-radius: 4px; }
 QTabBar#forYouTabs::tab {
-    background: transparent; color: #8ca3c0; padding: 7px 16px; margin: 3px; border: 0; border-radius: 3px;
+    background: transparent; color: #A8A8AD; padding: 7px 16px; margin: 3px; border: 0; border-radius: 3px;
 }
-QTabBar#forYouTabs::tab:selected { background: #173553; color: #e6eef8; }
-QTabBar#forYouTabs::tab:hover { color: #e6eef8; }
+QTabBar#forYouTabs::tab:selected { background: #26262A; color: #EDEDED; }
+QTabBar#forYouTabs::tab:hover { color: #EDEDED; }
 """
 
 
@@ -668,7 +663,7 @@ class GettingStartedBanner(QFrame):
             badge = QLabel(str(number))
             badge.setFixedSize(24, 24)
             badge.setAlignment(Qt.AlignCenter)
-            badge.setStyleSheet("background: #38BDF8; color: #05101F; border-radius: 12px; font-weight: 600;")
+            badge.setStyleSheet("background: #6CB6FF; color: #0B1220; border-radius: 12px; font-weight: 600;")
             label = QLabel(text)
             label.setWordWrap(True)
             step = QHBoxLayout()
@@ -699,7 +694,7 @@ class HomeRow(QPushButton):
         row.setContentsMargins(8, 10, 8, 10)
         row.setSpacing(12)
         if severity:
-            colours = SEVERITY_COLORS.get(severity, ("#1C2A44", "#B7C6DD"))
+            colours = SEVERITY_COLORS.get(severity, ("#242427", "#C4C4C8"))
             badge = QLabel(severity)
             badge.setStyleSheet(f"background: {colours[0]}; color: {colours[1]}; border-radius: 3px; "
                                 "padding: 2px 8px; font-size: 14px; font-weight: 600;")
@@ -778,7 +773,7 @@ class HomeRow(QPushButton):
         row.setContentsMargins(8, 10, 8, 10)
         row.setSpacing(12)
         if severity:
-            colours = SEVERITY_COLORS.get(severity, ("#1C2A44", "#B7C6DD"))
+            colours = SEVERITY_COLORS.get(severity, ("#242427", "#C4C4C8"))
             badge = QLabel(severity)
             badge.setStyleSheet(f"background: {colours[0]}; color: {colours[1]}; border-radius: 3px; "
                                 "padding: 2px 8px; font-size: 14px; font-weight: 600;")
@@ -952,7 +947,7 @@ def chart_font(px, bold=False):
 
 class BurndownChart(QWidget):
     """Open findings over time, drawn with QPainter (no chart library needed)."""
-    LINE, GRID, TEXT = "#38BDF8", "#243B5C", "#E6EEF8"
+    LINE, GRID, TEXT = "#6CB6FF", "#333336", "#EDEDED"
 
     def __init__(self, points=(), compact=False):
         super().__init__()
@@ -975,7 +970,7 @@ class BurndownChart(QWidget):
             if not self.compact:
                 p = QPainter(self)
                 p.setFont(chart_font(16))
-                p.setPen(QColor("#7F93AD"))
+                p.setPen(QColor("#85858B"))
                 p.drawText(self.rect(), Qt.AlignCenter, "No scans yet")
             return
         p = QPainter(self)
@@ -1008,7 +1003,7 @@ class BurndownChart(QWidget):
             y = plot.bottom() - plot.height() * tick / peak
             p.setPen(QPen(QColor(self.GRID), 1))
             p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
-            p.setPen(QColor("#8CA3C0"))
+            p.setPen(QColor("#A8A8AD"))
             p.drawText(QRectF(0, y - 10, left - 8, 20), Qt.AlignRight | Qt.AlignVCenter, str(tick))
 
         last = len(self.points) - 1
@@ -1024,7 +1019,7 @@ class BurndownChart(QWidget):
             p.drawEllipse(pos, radius, radius)
             if i % every == 0 or i == last:
                 p.setFont(axis_font)
-                p.setPen(QColor("#8CA3C0"))
+                p.setPen(QColor("#A8A8AD"))
                 p.drawText(QRectF(pos.x() - 50, plot.bottom() + 6, 100, metrics.height()), Qt.AlignHCenter | Qt.AlignTop, label)
                 if not compact:
                     p.setFont(value_font)
@@ -1033,8 +1028,8 @@ class BurndownChart(QWidget):
 
 
 PHASE_COLORS = {
-    "Orchestrator": "#3B5B85", "Recon": "#38BDF8", "Hunt": "#4ADE80", "Verify": "#F5C451",
-    "Fix": "#FB923C", "Sweep": "#A78BFA", "Other": "#7F93AD",
+    "Orchestrator": "#47474C", "Recon": "#6CB6FF", "Hunt": "#4ADE80", "Verify": "#F5C451",
+    "Fix": "#FB923C", "Sweep": "#A78BFA", "Other": "#85858B",
 }
 FLAG_COLOR = "#F5C451"
 
@@ -1043,7 +1038,7 @@ class AgentTimeline(QWidget):
     """One row per agent on a shared time axis: when it started, how long it ran, and whether it needs a look."""
     agent_clicked = pyqtSignal(int)  # index into run.everyone (0 is the orchestrator)
     ROW, LEFT, RIGHT, TOP, BOTTOM = 36, 290, 24, 62, 14
-    TEXT, GRID, SELECT = "#E6EEF8", "#243B5C", "#16304F"
+    TEXT, GRID, SELECT = "#EDEDED", "#333336", "#242427"
 
     def __init__(self):
         super().__init__()
@@ -1167,7 +1162,7 @@ def status_legend():
 class BarChart(QWidget):
     """Horizontal bars, one row per label, each bar made of coloured segments (drawn with QPainter)."""
     ROW, LABEL, RIGHT = 36, 260, 80
-    TEXT, MUTED = "#E6EEF8", "#7F93AD"
+    TEXT, MUTED = "#EDEDED", "#85858B"
 
     def __init__(self, empty_text="Nothing to show yet"):
         super().__init__()
@@ -1861,7 +1856,7 @@ class ReportsPage(QWidget):
         self.reasons_chart.set_rows([(reason, [(n, STATUS_COLORS["Disputed"])]) for reason, n in
                                      stats.dispute_reasons(entries)])
         self.model_dispute_chart.set_rows([
-            (model, [(disputed, STATUS_COLORS["Disputed"]), (found - disputed, "#3B5B85")],
+            (model, [(disputed, STATUS_COLORS["Disputed"]), (found - disputed, "#47474C")],
              f"{model}: {disputed} disputed out of {found} findings", f"{disputed} of {found}")
             for model, disputed, found in stats.dispute_rate_by_model(entries)])
 
@@ -2218,7 +2213,7 @@ class BoardView(QWidget):
         for group in STATUS_GROUPS:
             column = QFrame()
             column.setObjectName("boardColumn")
-            column.setStyleSheet("QFrame#boardColumn { background: #0B1627; border: 1px solid #15263F; border-radius: 12px; }"
+            column.setStyleSheet("QFrame#boardColumn { background: #111112; border: 1px solid #28282A; border-radius: 12px; }"
                                  "QFrame#boardColumn QLabel { background: transparent; }")
             column.setMinimumWidth(self.COLUMN_WIDTH)
             column.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # equal widths
@@ -2243,12 +2238,12 @@ class BoardView(QWidget):
 
     def _card(self, index, repo, finding):
         card = ClickableCard()
-        colours = SEVERITY_COLORS.get(finding.severity, ("#1C2A44", "#B7C6DD"))
+        colours = SEVERITY_COLORS.get(finding.severity, ("#242427", "#C4C4C8"))
         badge = QLabel(finding.severity)
         badge.setStyleSheet(f"background: {colours[0]}; color: {colours[1]}; border-radius: 3px; padding: 2px 6px;"
                             "font-weight: 600; font-size: 14px;")
         ident = QLabel(finding.id)
-        ident.setStyleSheet("color: #8CA3C0; font-weight: 600; font-size: 14px;")
+        ident.setStyleSheet("color: #A8A8AD; font-weight: 600; font-size: 14px;")
         title = QLabel(breakable(finding.title))
         title.setWordWrap(True)
         self._wrapped.append(title)
@@ -2256,7 +2251,7 @@ class BoardView(QWidget):
         where = QLabel(breakable(f"{repo}  |  {finding.location}"))
         where.setWordWrap(True)
         self._wrapped.append(where)
-        where.setStyleSheet("color: #8CA3C0; font-size: 14px;")
+        where.setStyleSheet("color: #A8A8AD; font-size: 14px;")
         top = QHBoxLayout()
         top.addWidget(ident)
         top.addStretch()
@@ -2314,7 +2309,7 @@ class FindingsPage(QWidget):
     COLUMNS = ("ID", "Severity", "Finding", "Repository", "Location", "Status")
     SORT_FIELDS = ("id", "severity", "title", "repo", "location", "status")
 
-    COLUMN_FIT = {0: (130, 100), 1: (130, 104), 3: (250, 150), 4: (290, 170), 5: (140, 104)}
+    COLUMN_FIT = {0: (120, 100), 1: (120, 104), 3: (190, 150), 4: (360, 170), 5: (130, 104)}
 
     def __init__(self):
         super().__init__()
@@ -2496,8 +2491,11 @@ class FindingsPage(QWidget):
 
         self.table.setRowCount(len(shown))
         for row, (_index, repo_name_, f) in enumerate(shown):
-            for col, value in enumerate([f.id, f.severity, f.title, repo_name_, f.location, f.status]):
+            for col, value in enumerate([f.id, f.severity, f.title, repo_name_.rpartition("/")[2], f.location,
+                                         f.status]):
                 item = QTableWidgetItem(value)
+                if col == 3:
+                    item.setToolTip(repo_name_)
                 style_finding_item(item, f, col)
                 self.table.setItem(row, col, item)
         self.table.resizeRowsToContents()
@@ -2510,10 +2508,14 @@ class FindingsPage(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.table.resizeRowsToContents()
+        QTimer.singleShot(0, self._fit)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._fit()
+        QTimer.singleShot(0, self._fit)  # again once the table has its new width, or paths wrap for no reason
+
+    def _fit(self):
         fit_columns(self.table, self.COLUMN_FIT)
         self.table.resizeRowsToContents()
 
@@ -3173,9 +3175,9 @@ class FindingPanel(QFrame):
         self.context = dict(context or {})
         self.setObjectName("findingPanel")
         colours = SEVERITY_COLORS.get(finding.severity)
-        accent = colours[1] if colours else "#38BDF8"
+        accent = colours[1] if colours else "#6CB6FF"
         self.setStyleSheet(
-            f"QFrame#findingPanel {{ background: #0F1C31; border-left: 3px solid {accent}; border-radius: 0; }}")
+            f"QFrame#findingPanel {{ background: #19191B; border-left: 3px solid {accent}; border-radius: 0; }}")
 
         self.heading = QLabel()
         self.heading.setStyleSheet("font-weight: 600;")
@@ -3521,7 +3523,7 @@ class StepBar(QWidget):
             elif i == self.step:
                 fill, ink = "#4ADE80", "#08181A"
             else:
-                fill, ink = "#15263F", "#8CA3C0"
+                fill, ink = "#28282A", "#A8A8AD"
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(fill))
             p.drawRoundedRect(rect, 8, 8)
@@ -3684,8 +3686,8 @@ class ScanPage(QWidget):
         self._live_progress.setTextVisible(False)
         self._live_progress.setMaximumHeight(8)
         self._live_progress.setStyleSheet(
-            "QProgressBar { border: 1px solid #223A5A; border-radius: 4px; background: #0F1C31; }"
-            "QProgressBar::chunk { background: #38BDF8; border-radius: 4px; }")
+            "QProgressBar { border: 1px solid #333336; border-radius: 4px; background: #19191B; }"
+            "QProgressBar::chunk { background: #6CB6FF; border-radius: 4px; }")
         self._live_elapsed_label = QLabel("0:00")
         self._live_elapsed_label.setObjectName("muted")
         status_row = QHBoxLayout(self._live_status)
@@ -4915,7 +4917,7 @@ class MainWindow(QMainWindow):
         self.nav_import = QPushButton("+  Import results")
         self.nav_import.setObjectName("homeLink")
         self.nav_import.setStyleSheet("padding: 8px 12px; text-align: left; background: transparent; border: 0; "
-                                      "color: #38BDF8; font-weight: 600;")
+                                      "color: #6CB6FF; font-weight: 600;")
         self.nav_import.setCursor(Qt.PointingHandCursor)
         self.nav_import.setToolTip("Add a scan's results: pick the README.md in its results folder, or a .zip of it.")
         self.nav_import.clicked.connect(lambda: self.import_results())

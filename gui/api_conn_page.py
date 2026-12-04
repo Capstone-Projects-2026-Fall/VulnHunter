@@ -18,7 +18,7 @@ PROVIDERS = {
                  "model_id": "deepseek-v4-pro", "auth_mode": "deepseek"},
 }
 
-GREEN, RED, BLUE, MUTED = "#4ADE80", "#F87171", "#38BDF8", "#7F93AD"
+GREEN, RED, BLUE, MUTED = "#4ADE80", "#F87171", "#6CB6FF", "#85858B"
 
 
 def eye_icon(slashed):

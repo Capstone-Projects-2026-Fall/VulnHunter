@@ -382,7 +382,7 @@ def test_imported_findings_appear_on_the_board_with_their_repo(qapp, report):
     board = window.findings_page
     board.repo_filter.setCurrentText("example-org/demo-app")
     assert board.table.rowCount() == 2
-    assert {board.table.item(r, 3).text() for r in range(2)} == {"example-org/demo-app"}
+    assert {board.table.item(r, 3).toolTip() for r in range(2)} == {"example-org/demo-app"}
     row = next(r for r, (_i, _repo, f) in enumerate(board._shown) if f.id == "VULN-002")
     board._choose(row, 0)
     assert window.scan_page._expanded.id == "VULN-002" and window.scan_page._expanded.imported

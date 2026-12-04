@@ -83,7 +83,7 @@ def test_new_repositories_appear_in_the_sidebar(qapp, tmp_path):
 def test_the_theme_switches_everything_and_is_remembered(qapp, tmp_path):
     ini = str(tmp_path / "t.ini")
     window = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
-    assert gui.THEME["name"] == "dark" and "#0A1424" in window.styleSheet()
+    assert gui.THEME["name"] == "dark" and "#141415" in window.styleSheet()
     window.open_finding(0, "VULN-005")
     window.scan_page.panel.accept_btn.click()
     window.show_home()
@@ -91,17 +91,17 @@ def test_the_theme_switches_everything_and_is_remembered(qapp, tmp_path):
     window.theme_button.click()
     try:
         assert gui.THEME["name"] == "light"
-        assert "#0A1424" not in window.styleSheet() and "#FFFFFF" in window.styleSheet()
-        assert gui.QColor("#38BDF8").name().upper() == "#0C66E4"  # painted colors follow too
+        assert "#141415" not in window.styleSheet() and "#FFFFFF" in window.styleSheet()
+        assert gui.QColor("#6CB6FF").name().upper() == "#0B6B66"  # painted colors follow too
         badge = window.home_page.rows_shown()[0].findChildren(gui.QLabel)[0]
-        assert "#FFECEB" in badge.styleSheet().upper()  # a widget's own style follows (High: light red)
+        assert "#FDE7E6" in badge.styleSheet().upper()  # a widget's own style follows (High: light red)
         assert "#C9372C" in gui.STATUS_LEGENDS[-1].text()
         again = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
         assert gui.THEME["name"] == "light" and again.theme_button.toolTip() == "Switch to the dark theme"
         again.theme_button.click()
-        assert gui.THEME["name"] == "dark" and "#0A1424" in again.styleSheet()
+        assert gui.THEME["name"] == "dark" and "#141415" in again.styleSheet()
         badge = again.home_page.rows_shown()[0].findChildren(gui.QLabel)[0]
-        assert "#5E1F24" in badge.styleSheet().upper()  # and back again
+        assert "#3E2022" in badge.styleSheet().upper()  # and back again
     finally:
         gui.THEME["name"] = "dark"
 

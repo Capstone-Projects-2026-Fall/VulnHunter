@@ -1337,7 +1337,7 @@ def test_closed_findings_are_muted_and_listed_after_open_work(qapp):
     page._fill_table([Finding("V-1", "High+", "t", "a.py:1", "Verified"), Finding("V-2", "Low", "t", "a.py:2", "Open"),
                       Finding("V-3", "High", "t", "a.py:3", "Disputed"), Finding("V-4", "Medium", "t", "a.py:4", "PR open")])
     assert table_column(page, 0) == ["V-4", "V-2", "V-1", "V-3"]
-    assert page.table.item(2, 2).foreground().color() == QColor("#6B7F99")
+    assert page.table.item(2, 2).foreground().color() == QColor("#85858B")
     assert page.table.item(0, 2).data(Qt.ForegroundRole) is None
 
 
@@ -1359,7 +1359,7 @@ def test_unknown_severity_row_gets_a_plain_badge(qapp):
     page = ScanPage([], [])
     page._fill_table([Finding("V-1", "Critical", "t", "a.py:1", "Open")])
     assert page.table.item(0, 1).background().style() == Qt.NoBrush
-    assert tuple(page.table.item(0, 1).data(gui.BADGE_ROLE)) == ("#1C2A44", "#B7C6DD")
+    assert tuple(page.table.item(0, 1).data(gui.BADGE_ROLE)) == ("#242427", "#C4C4C8")
 
 
 def test_selected_row_paints_with_the_delegate(qapp):
@@ -1384,7 +1384,7 @@ def test_a_closing_status_change_mutes_the_row(qapp):
     assert page.table.item(row, 4).text() == "Fix accepted"
     assert page.table.item(row, 2).data(Qt.ForegroundRole) is None  # still open work
     panel.verify_btn.click()
-    assert page.table.item(row, 2).foreground().color() == QColor("#6B7F99")
+    assert page.table.item(row, 2).foreground().color() == QColor("#85858B")
 
 def test_tracker_counts_use_the_tier_colours(qapp):
     tracker = gui.SeverityTracker()
@@ -1659,7 +1659,7 @@ def test_board_filters_and_chips_narrow_the_list(qapp):
     assert page.table.rowCount() == total
 
     page.repo_filter.setCurrentText("sample-org/payments-api")
-    assert {page.table.item(r, 3).text() for r in range(page.table.rowCount())} == {"sample-org/payments-api"}
+    assert {page.table.item(r, 3).toolTip() for r in range(page.table.rowCount())} == {"sample-org/payments-api"}
     page.repo_filter.setCurrentIndex(0)
 
     page.chips["Open"].click()
@@ -1802,7 +1802,7 @@ def test_a_scan_of_a_github_url_is_stored_under_the_short_name(qapp):
     run_demo_scan(window.scan_page)  # blank repo means the sample URL
     assert window.history[0].repo == "sample-org/sample-backend"
     window.findings_page.refresh(window.history)
-    repos = [window.findings_page.table.item(r, 3).text() for r in range(window.findings_page.table.rowCount())]
+    repos = [window.findings_page.table.item(r, 3).toolTip() for r in range(window.findings_page.table.rowCount())]
     assert "https://github.com/sample-org/sample-backend" not in repos
     assert window.findings_page.repo_filter.findText("sample-org/sample-backend") >= 0
     assert window.findings_page.repo_filter.count() == len({r.repo for r in window.history}) + 1
