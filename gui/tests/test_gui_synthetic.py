@@ -125,7 +125,7 @@ def test_history_header_click_toggles_sort_and_right_click_clears(qapp):
     assert table_column(page, 3) == [
         "Oct 18, 2026", "Oct 20, 2026", "Oct 23, 2026", "Oct 24, 2026"]
     assert header.sortIndicatorOrder() == Qt.AscendingOrder
-    page.table.cellClicked.emit(0, 1)  # any column but the name opens the scan
+    page.table.cellDoubleClicked.emit(0, 1)  # a double click opens the scan
     assert selected == [3]
 
     header.sectionClicked.emit(3)
@@ -947,7 +947,7 @@ def test_filtered_and_sorted_rows_still_open_the_right_scan(qapp):
     selected = []
     page.record_selected.connect(selected.append)
     page.repo_filter.setCurrentText("sample-org/payments-api")
-    page.table.cellClicked.emit(0, 1)  # any column but the name opens the scan
+    page.table.cellDoubleClicked.emit(0, 1)  # a double click opens the scan
     assert SEED_HISTORY[selected[0]].repo == "sample-org/payments-api"
 
 

@@ -262,7 +262,9 @@ def test_clicking_a_scan_name_twice_renames_it_and_clicking_away_saves(qapp, tmp
     repo = window.history[0].repo
     click_cell(runs.table, 0, 0)  # first click only picks the row
     assert runs.editor() is None and window.stack.currentIndex() == window.RUNS
-    click_cell(runs.table, 0, 0)  # second click: type a new name
+    click_cell(runs.table, 0, 0)  # a second, slow click: type a new name
+    assert runs.editor() is None  # it waits in case this is a double click
+    assert wait_for(lambda: runs.editor() is not None)
     editor = runs.editor()
     assert editor is not None and editor.text() == repo
     editor.setText("Friday release check")
@@ -281,15 +283,62 @@ def test_clicking_a_scan_name_twice_renames_it_and_clicking_away_saves(qapp, tmp
     assert again.history[0].name == ""
 
 
-def test_other_columns_still_open_the_scan_and_there_are_no_rename_buttons(qapp, tmp_path):
-    window = runs_window(qapp, str(tmp_path / "o.ini"))
+def double_click(table, row, column):
+    """A real double click: press and release, then the double click and its release."""
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtTest import QTest
+    spot = table.visualItemRect(table.item(row, column)).center()
+    QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=spot)
+    QTest.mouseDClick(table.viewport(), Qt.LeftButton, pos=spot)
+    QTest.mouseRelease(table.viewport(), Qt.LeftButton, pos=spot)
+    QApplication.processEvents()
+
+
+def wait_for(condition, seconds=3):
+    import time
+    end = time.time() + seconds
+    while time.time() < end and not condition():
+        QApplication.processEvents()
+        time.sleep(0.02)
+    return condition()
+
+
+@pytest.mark.parametrize("column", [0, 1])
+def test_a_double_click_opens_the_scan_and_never_starts_a_rename(qapp, tmp_path, column):
+    window = runs_window(qapp, str(tmp_path / f"d{column}.ini"))
     runs = window.history_page
-    assert runs.table.columnCount() == 8 and not hasattr(runs, "RENAME_COLUMN")
-    click_cell(runs.table, 0, 1)
+    double_click(runs.table, 0, column)
     assert window.stack.currentIndex() == window.SCAN
-    assert not hasattr(window.findings_page, "start_rename")
-    window.home_page.rows_shown()[0].click()
-    assert not hasattr(window.scan_page.panel, "rename_btn")
+    assert not wait_for(lambda: runs.editor() is not None, 1)
+
+
+def test_one_click_only_selects_and_a_second_click_on_another_column_does_nothing(qapp, tmp_path):
+    window = runs_window(qapp, str(tmp_path / "s.ini"))
+    runs = window.history_page
+    click_cell(runs.table, 0, 1)
+    click_cell(runs.table, 0, 1)
+    assert window.stack.currentIndex() == window.RUNS and not wait_for(lambda: runs.editor() is not None, 1)
+    assert not hasattr(window.findings_page, "rename_record")
+
+
+def test_the_right_click_menu_opens_or_renames_a_scan(qapp, tmp_path):
+    from PyQt5.QtCore import QPoint
+    window = runs_window(qapp, str(tmp_path / "m.ini"))
+    runs = window.history_page
+    menu = runs.row_menu(1)
+    assert [a.text() for a in menu.actions()] == ["Open", "Rename"]
+    menu.actions()[1].trigger()
+    assert runs.editor() is not None and runs.editor().text() == window.history[1].repo
+    runs.finish_rename()
+    qapp.processEvents()
+    runs.table.customContextMenuRequested.emit(QPoint(20, 10))  # a real right click shows it
+    assert runs.table.currentRow() == 0
+    for widget in qapp.topLevelWidgets():
+        if isinstance(widget, gui.QMenu) and widget.isVisible():
+            widget.close()
+    runs.row_menu(0).actions()[0].trigger()
+    assert window.stack.currentIndex() == window.SCAN
+
 
 
 def test_real_findings_cannot_be_marked_fixed_or_verified_by_the_mock_buttons(qapp):

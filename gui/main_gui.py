@@ -22,14 +22,14 @@ if str(ROOT) not in sys.path:
 
 from PyQt5.QtCore import QEvent, QPoint, QPointF, QRectF, QSettings, Qt, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import (
-    QBrush, QColor, QConicalGradient, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap,
+    QBrush, QColor, QConicalGradient, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
     QTextCursor, QTextFormat,
 )
 from PyQt5.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QGridLayout,
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
     QFileDialog, QMenu, QMessageBox, QPlainTextEdit, QToolTip, QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate,
-    QStyleOptionViewItem, QTabBar, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
+    QShortcut, QStyleOptionViewItem, QTabBar, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
     QSizePolicy,
 )
 
@@ -1934,7 +1934,14 @@ class HistoryPage(QWidget):
         self.table.setColumnWidth(6, 145)
         self.table.setColumnWidth(self.TRASH_COLUMN, 56)
         self.table.itemChanged.connect(self._name_typed)
-        self._picked = None  # the scan whose name was clicked once: a second click on it starts renaming
+        # Mouse behaviour of Windows Explorer: click selects, double click opens, a second slow click on a selected
+        # name edits it, right click offers Open and Rename. Enter opens and F2 renames.
+        self._picked = None  # the scan whose row is selected
+        self._button = Qt.LeftButton
+        self._rename_timer = QTimer(self)  # waits to see whether a second click is really a double click
+        self._rename_timer.setSingleShot(True)
+        self._rename_timer.timeout.connect(self._begin_pending_rename)
+        self._pending = None
         self._records = []
         self._sort_column = None
         self._sort_order = Qt.AscendingOrder
@@ -1944,7 +1951,14 @@ class HistoryPage(QWidget):
         header.sectionClicked.connect(self._toggle_sort)
         header.setContextMenuPolicy(Qt.CustomContextMenu)
         header.customContextMenuRequested.connect(self._clear_sort)
+        self.table.cellPressed.connect(lambda *_a: setattr(self, "_button", QApplication.mouseButtons()))
         self.table.cellClicked.connect(self._select_record)
+        self.table.cellDoubleClicked.connect(self._open_row)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._row_menu)
+        for key, action in ((Qt.Key_Return, self._open_current), (Qt.Key_Enter, self._open_current),
+                            (Qt.Key_F2, self._rename_current)):
+            QShortcut(QKeySequence(key), self.table, action, context=Qt.WidgetShortcut)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 24)
@@ -2003,7 +2017,8 @@ class HistoryPage(QWidget):
             )
 
         self._filling = True
-        self._picked = None
+        self._rename_timer.stop()
+        self._picked = self._pending = None
         self.table.setRowCount(0)  # drops the old buttons before new rows are built
         self.table.setRowCount(len(indexed_records))
         for row, (record_index, rec) in enumerate(indexed_records):
@@ -2090,22 +2105,77 @@ class HistoryPage(QWidget):
         if self.confirm_delete(f"{record.repo} ({record.date}, {record.model})"):
             self.scan_delete_requested.emit(record_index)
 
-    def _select_record(self, row, column):
-        if column >= self.TRASH_COLUMN:
-            return
+    def _record_index(self, row):
         item = self.table.item(row, 0)
-        if item is None:
+        return None if item is None else item.data(Qt.UserRole)
+
+    def _select_record(self, row, column):
+        """A single left click. It only selects; on the name of the already selected row it starts a rename,
+        after waiting long enough to be sure this was not the first half of a double click."""
+        self._rename_timer.stop()
+        index = self._record_index(row)
+        if column >= self.TRASH_COLUMN or index is None or self._button == Qt.RightButton:
             return
-        index = item.data(Qt.UserRole)
-        if column == 0:  # the name: first click picks it, a second click lets you type a new one
-            if self._picked == index:
-                self.table.editItem(item)
-            else:
-                self._picked = index
+        again = self._picked == index
+        self._picked = index
+        self.table.selectRow(row)
+        if again and column == 0:
+            self._pending = index
+            self._rename_timer.start(QApplication.doubleClickInterval())
+
+    def _begin_pending_rename(self):
+        if self._pending is not None and self._pending == self._picked:
+            self.rename_record(self._pending)
+        self._pending = None
+
+    def rename_record(self, record_index):
+        """Turn the scan's name into a text box. Enter or clicking away saves, Esc cancels."""
+        for row in range(self.table.rowCount()):
+            if self._record_index(row) == record_index:
                 self.table.selectRow(row)
+                self.table.editItem(self.table.item(row, 0))
+                return
+
+    def _open_row(self, row, column=0):
+        """A double click, or Open from the menu."""
+        self._rename_timer.stop()
+        self._pending = None
+        index = self._record_index(row)
+        if column >= self.TRASH_COLUMN or index is None:
             return
         self._picked = None
         self.record_selected.emit(index)
+
+    def _open_current(self):
+        if self.editor() is None and self.table.currentRow() >= 0:
+            self._open_row(self.table.currentRow())
+
+    def _rename_current(self):
+        index = self._record_index(self.table.currentRow())
+        if index is not None:
+            self.rename_record(index)
+
+    def row_menu(self, row):
+        """The right-click menu of a scan."""
+        index = self._record_index(row)
+        menu = QMenu(self)
+        menu.addAction("Open", lambda: self._open_row(row))
+        menu.addAction("Rename", lambda: self.rename_record(index))
+        return menu
+
+    def _row_menu(self, position):
+        row = self.table.rowAt(position.y())
+        if row < 0:
+            return
+        self._rename_timer.stop()
+        self.table.selectRow(row)
+        self._picked = self._record_index(row)
+        self.row_menu(row).popup(self.table.viewport().mapToGlobal(position))
+
+    def hideEvent(self, event):
+        self._rename_timer.stop()
+        self._picked = self._pending = None
+        super().hideEvent(event)
 
     def showEvent(self, event):
         super().showEvent(event)
