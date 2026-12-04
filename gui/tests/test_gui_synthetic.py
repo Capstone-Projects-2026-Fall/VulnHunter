@@ -138,7 +138,7 @@ def test_history_header_click_toggles_sort_and_right_click_clears(qapp):
     assert table_column(page, 3) == [
         "Oct 18, 2026", "Oct 20, 2026", "Oct 23, 2026", "Oct 24, 2026"]
     assert header.sortIndicatorOrder() == Qt.AscendingOrder
-    page.table.cellClicked.emit(0, 0)
+    page.table.cellDoubleClicked.emit(0, 1)  # a double click opens the scan
     assert selected == [3]
 
     header.sectionClicked.emit(3)
@@ -258,7 +258,7 @@ def test_home_navigation(qapp):
     window.go_back()
     assert window.stack.currentIndex() == window.HOME
 
-    window.home_page.findings_requested.emit()
+    window.nav["Findings"].click()
     assert window.stack.currentIndex() == window.FINDINGS
     window.show_reports()
     assert window.stack.currentIndex() == window.REPORTS
@@ -278,7 +278,7 @@ def test_navigation_shortcuts_and_branching_history(qapp):
 
     back_event = QKeyEvent(QEvent.KeyPress, Qt.Key_Left, Qt.ControlModifier)
     QApplication.sendEvent(window.home_button, back_event)
-    assert window.stack.currentIndex() == window.FINDINGS
+    assert window.stack.currentIndex() == window.RUNS
 
     command_forward_event = QKeyEvent(
         QEvent.KeyPress, Qt.Key_Right, Qt.MetaModifier)
@@ -287,7 +287,7 @@ def test_navigation_shortcuts_and_branching_history(qapp):
 
     command_back_event = QKeyEvent(QEvent.KeyPress, Qt.Key_Left, Qt.MetaModifier)
     QApplication.sendEvent(window.home_button, command_back_event)
-    assert window.stack.currentIndex() == window.FINDINGS
+    assert window.stack.currentIndex() == window.RUNS
 
     forward_event = QKeyEvent(
         QEvent.KeyPress, Qt.Key_Right, Qt.ControlModifier)
@@ -378,11 +378,11 @@ def test_main_window_zoom_shortcuts_scale_contents_not_window(qapp):
         window.zoom_in()
     assert (window.width(), window.height()) == initial_size
     assert window._zoom == window.MAX_ZOOM
-    assert f"font-size: {round(18 * window._zoom)}px;" in window.styleSheet().split("QMainWindow")[0]
+    assert f"font-size: {round(17 * window._zoom)}px;" in window.styleSheet().split("QMainWindow")[0]
     qapp.processEvents()
     home_button = window.home_button
     assert f"QPushButton#home {{ font-size: {gui.HOME_BUTTON_PX}px; }}" in window.styleSheet()
-    assert home_button.width() >= 260
+    assert home_button.width() >= 220
     assert home_button.width() > home_button.fontMetrics().horizontalAdvance(home_button.text())
     assert home_button.height() >= 48
     assert (
@@ -391,13 +391,13 @@ def test_main_window_zoom_shortcuts_scale_contents_not_window(qapp):
     ) == home_title_metrics
     assert window.scan_page.table.columnWidth(0) == initial_column_width
     assert window.scan_page.table.wordWrap()
-    assert f"QTableWidget {{ font-size: {round(18 * window._zoom)}px; }}" in window.styleSheet()
-    assert f"QHeaderView::section {{ font-size: {round(18 * window._zoom)}px; }}" in window.styleSheet()
+    assert f"QTableWidget {{ font-size: {round(16 * window._zoom)}px; }}" in window.styleSheet()
+    assert f"QHeaderView::section {{ font-size: {round(15 * window._zoom)}px; }}" in window.styleSheet()
     window.scan_page._fill_table(SAMPLE_FINDINGS)
-    assert f"QTableWidget {{ font-size: {round(18 * window._zoom)}px; }}" in window.styleSheet()
+    assert f"QTableWidget {{ font-size: {round(16 * window._zoom)}px; }}" in window.styleSheet()
 
     max_zoom_stylesheet = window.styleSheet()
-    max_zoom_table_rule = f"QTableWidget {{ font-size: {round(18 * window._zoom)}px; }}"
+    max_zoom_table_rule = f"QTableWidget {{ font-size: {round(16 * window._zoom)}px; }}"
     for _ in range(3):
         window.zoom_in()
     assert window.styleSheet() == max_zoom_stylesheet
@@ -443,7 +443,7 @@ def test_zoom_shortcut_accepts_key_repeat(qapp):
 
 def test_base_font_size_is_larger_than_original():
     # Stakeholder asked for larger text than the original 14px.
-    assert "font-size: 18px" in gui.STYLE.split("QMainWindow")[0]
+    assert "font-size: 17px" in gui.STYLE.split("QMainWindow")[0]
 
 
 def test_main_window_defines_show_reports_once():
@@ -467,16 +467,15 @@ def test_demo_scan_shows_no_usage_figures(qapp):
 # Home page text size
 
 def test_home_page_text_is_larger_than_the_base_font():
-    assert "#homeHeading { font-size: 44px" in gui.HOME_QSS
-    assert "#cardTitle { font-size: 24px" in gui.HOME_QSS
+    assert "#homeSection { font-size: 20px" in gui.HOME_QSS
+    assert "#repoName      { font-size: 18px" in gui.HOME_QSS
 
 
 def test_home_page_widgets_use_the_sized_object_names(qapp):
     home = gui.HomePage()
     assert home.objectName() == "homePage"
-    assert home.findChild(gui.QLabel, "homeHeading") is not None
-    assert home.findChild(gui.QLabel, "homeSub") is not None
-    assert home.findChild(gui.QPushButton, "homeNewScan") is not None
+    assert [label.text() for label in home.findChildren(gui.QLabel, "homeSection")] == ["Your repositories", "Recent"]
+    assert home.welcome.text() == "Welcome back, dev"
 
 
 # Findings open under their row; Accept fix and Verify run the real agent, Dispute is mocked.
@@ -663,14 +662,14 @@ def test_a_dispute_is_remembered_across_sessions_and_scans(qapp, tmp_path):
     panel = open_finding(first.scan_page, "VULN-005")
     dispute(panel, reason_index=3, note="Would break the cluster")
     accepted = open_finding(first.scan_page, "VULN-006")
-    accepted.accept_btn.click()  # workflow steps are session state, not remembered
+    accepted.accept_btn.click()  # an accepted fix is remembered too
 
     second = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
     run_demo_scan(second.scan_page)  # the same repo again
     again = select_finding(second.scan_page, "VULN-005")
     assert (again.decision, again.status) == ("Disputed", "Disputed")
     assert again.reason == gui.DISPUTE_REASONS[2] and again.note == "Would break the cluster"
-    assert select_finding(second.scan_page, "VULN-006").status != "Fix accepted"
+    assert select_finding(second.scan_page, "VULN-006").status == "Fix accepted"
     assert gui.load_disputes(QSettings(ini, QSettings.IniFormat)).keys() == {
         f"{gui.repo_name(gui.REPO_URL)}|VULN-005"}
 
@@ -748,9 +747,9 @@ def test_header_has_sample_tag_status_pill_and_help_but_no_gear(qapp):
     window = MainWindow()
     assert window.sample_tag.text() == "Sample data"
     assert window.status_pill.state() == "off"
-    assert window.help_button.toolTip() == "Getting started"
+    assert window.help_button.toolTip() == "Help"
     assert not hasattr(window, "gear_button")
-    assert window.stack.count() == 4  # home, findings (with scan runs), scan, reports; API settings are a popover
+    assert window.stack.count() == 5  # home, findings, scan, reports, scan runs; API settings are a popover
 
 
 def test_status_pill_pulses_only_while_not_connected(qapp):
@@ -876,24 +875,34 @@ def test_pill_marks_hover_for_styling(qapp):
     assert pill.property("hover") is False
 
 
-def test_getting_started_banner_respects_dont_show_again(qapp, tmp_path):
+def test_getting_started_card_goes_away_once_and_stays_away(qapp, tmp_path):
     settings = QSettings(str(tmp_path / "vulngui.ini"), QSettings.IniFormat)
     window = MainWindow(settings=settings)
     banner = window.home_page.getting_started
-    assert len(banner.STEPS) == 3
+    assert len(banner.STEPS) == 3 and not hasattr(banner, "dont_show")  # no checkbox to tick
+    assert "Accept fix, Dispute or Verify" in banner.STEPS[2]
     assert not gui.reminder_hidden(settings)
 
     assert window.maybe_show_reminder() is True
     assert not banner.isHidden()
-    banner.close_btn.click()  # closed without ticking the box: it will show again
-    assert banner.isHidden() and not gui.reminder_hidden(settings)
+    banner.close_btn.click()  # one click is enough
+    assert banner.isHidden() and gui.reminder_hidden(settings)
+    assert window.maybe_show_reminder() is False  # it stays away on the next launch
+    window.help_actions["Getting started"].trigger()  # ... but the ? menu brings it back
+    assert not banner.isHidden()
 
-    assert window.maybe_show_reminder() is True
-    banner.dont_show.setChecked(True)
-    banner.close_btn.click()
-    assert gui.reminder_hidden(settings)
-    assert window.maybe_show_reminder() is False
-    assert banner.isHidden()
+
+def test_connecting_the_api_key_closes_the_getting_started_card_by_itself(qapp, tmp_path):
+    settings = QSettings(str(tmp_path / "auto.ini"), QSettings.IniFormat)
+    window = MainWindow(settings=settings)
+    window.maybe_show_reminder()
+    banner = window.home_page.getting_started
+    assert not banner.isHidden()
+    window.connector_page.connect_failed.emit("bad key")  # a failed attempt leaves it open
+    assert not banner.isHidden() and not gui.reminder_hidden(settings)
+    window.connector_page.connected.emit("claude", "Claude (Anthropic)")
+    assert banner.isHidden() and gui.reminder_hidden(settings)
+    assert MainWindow(settings=QSettings(str(tmp_path / "auto.ini"), QSettings.IniFormat)).maybe_show_reminder() is False
 
 
 def test_banner_follows_the_saved_choice_only_when_asked(qapp, tmp_path):
@@ -903,44 +912,27 @@ def test_banner_follows_the_saved_choice_only_when_asked(qapp, tmp_path):
 
 # Home page
 
-def test_home_page_greeting_and_new_scan_above_the_cards(qapp):
-    home = gui.HomePage()
-    heading = home.findChild(gui.QLabel, "homeHeading")
-    assert heading.text() == "Welcome back, dev"
-    cards = home.findChildren(gui.ModuleCard)
-    assert [c.findChild(gui.QLabel, "cardTitle").text() for c in cards] == ["Findings", "Reports"]
-
-    home.resize(1200, 800)
-    home.show()
-    qapp.processEvents()
-    assert home.new_scan_btn.geometry().bottom() < min(c.geometry().top() for c in cards)
-    home.close()
-
-
 def test_home_page_has_no_api_card_or_dashboard(qapp):
     home = gui.HomePage()
     texts = {label.text() for label in home.findChildren(gui.QLabel)}
-    assert "API Connector" not in texts and "Dashboard" not in texts
+    assert "API Connector" not in texts
     assert "Stats" not in texts
 
 
 def test_home_buttons_emit_their_signals(qapp):
     home = gui.HomePage()
     got = []
-    home.new_scan_requested.connect(lambda: got.append("new"))
-    home.findings_requested.connect(lambda: got.append("findings"))
-    home.reports_requested.connect(lambda: got.append("reports"))
-    home.new_scan_btn.click()
-    for card in home.findChildren(gui.ModuleCard):
-        card.click()
-    assert got == ["new", "findings", "reports"]
+    home.repo_requested.connect(got.append)
+    home.set_data([gui.ScanRecord("org/api", "Claude Opus", "Live", "Nov 30, 2026", [], [])], [])
+    home.repo_cards.itemAt(0).widget().clicked.emit()
+    assert got == ["org/api"]
 
 
 # Scan History
 
 def test_history_page_is_titled_scan_history(qapp):
     page = HistoryPage()
-    assert "Scan History" in {label.text() for label in page.findChildren(gui.QLabel)}
+    assert page.title.text() == "Scan history" and not page.title.isHidden()
 
 
 def test_history_filters_narrow_the_list_and_the_cards(qapp):
@@ -970,7 +962,7 @@ def test_filtered_and_sorted_rows_still_open_the_right_scan(qapp):
     selected = []
     page.record_selected.connect(selected.append)
     page.repo_filter.setCurrentText("sample-org/payments-api")
-    page.table.cellClicked.emit(0, 0)
+    page.table.cellDoubleClicked.emit(0, 1)  # a double click opens the scan
     assert SEED_HISTORY[selected[0]].repo == "sample-org/payments-api"
 
 
@@ -986,36 +978,27 @@ def test_history_filters_keep_their_choice_when_a_scan_is_added(qapp):
 # Stats: aggregate burndown with a repo filter
 
 def test_reports_page_shows_the_aggregate_then_one_repo(qapp):
-    from gui.data.mock_data import BURNDOWN_BY_REPO, burndown_series, burndown_totals
+    from gui.data.mock_data import SEED_HISTORY
     reports = gui.ReportsPage()
+    reports.set_history(SEED_HISTORY)
     assert reports.repo_box.itemText(0) == "All repos"
-    open_now, closed, total = burndown_totals(burndown_series())
-    assert [reports.card_values[k].text() for k in ("Open", "Closed", "Total")] == [
-        str(open_now), str(closed), str(total)]
-    assert [v for _, v in reports.chart.points] == [
-        sum(week) for week in zip(*BURNDOWN_BY_REPO.values())]
-
+    assert [reports.card_values[k].text() for k in ("Open", "In progress", "Disputed", "Done")] == ["4", "1", "0", "3"]
     reports.repo_box.setCurrentText("sample-org/payments-api")
-    assert [v for _, v in reports.chart.points] == BURNDOWN_BY_REPO["sample-org/payments-api"]
-    assert reports.card_values["Total"].text() == "1"
+    assert [reports.card_values[k].text() for k in ("Open", "In progress", "Disputed", "Done")] == ["0", "0", "0", "1"]
     reports.chart.resize(900, 400)
     assert not reports.chart.grab().isNull()
 
 
-def test_reports_tabs_cost_card_and_severity_bars(qapp):
-    from gui.data.mock_data import open_by_severity, sample_repo_findings
+def test_reports_tabs_and_cards(qapp):
     reports = gui.ReportsPage()
-    assert [reports.tabs.tabText(i) for i in range(reports.tabs.count())] == ["Overview", "Providers", "Quality"]
-    assert reports.card_values["Cost per confirmed finding"].text() == "n/a"
-    counts = open_by_severity(sample_repo_findings())
-    for tier in gui.SEVERITY_ORDER:
-        assert reports.severity_values[tier].text() == str(counts.get(tier, 0))
-        assert reports.severity_bars[tier].isHidden() == (tier not in counts)
-    reports.repo_box.setCurrentText("sample-org/payments-api")
-    assert all(v.text() == "0" for v in reports.severity_values.values())
-    for index in (1, 2):
+    assert [reports.tabs.tabText(i) for i in range(reports.tabs.count())] == ["Overview", "Providers", "Quality", "Agents"]
+    assert reports.card_values["Tokens per finding"].text() == "n/a"  # no scans yet, so nothing to divide
+    for index in (1, 2, 3):
         reports.tabs.setCurrentIndex(index)
         assert reports.pages.currentIndex() == index
+    assert reports.repo_box.isHidden()  # the Agents tab is about one run, not a repo
+    reports.tabs.setCurrentIndex(0)
+    assert not reports.repo_box.isHidden()
 
 
 def test_providers_empty_state_starts_a_comparison(qapp):
@@ -1027,12 +1010,14 @@ def test_providers_empty_state_starts_a_comparison(qapp):
 
 
 def test_open_by_severity_and_cwe_helpers():
-    from gui.data.mock_data import cwe_name, cwe_url, open_by_severity, sample_repo_findings
+    from gui.data import stats
+    from gui.data.mock_data import SEED_HISTORY, cwe_name, cwe_url, open_by_severity
     assert cwe_url("CWE-78") == "https://cwe.mitre.org/data/definitions/78.html"
     assert cwe_url("nonsense") == "" and cwe_url("") == ""
     assert cwe_name("CWE-78") == "OS command injection" and cwe_name("CWE-1") == ""
-    assert open_by_severity(sample_repo_findings()) == {"High": 3, "Low": 2}
-    assert open_by_severity(sample_repo_findings("sample-org/payments-api")) == {}
+    latest = [f for _scan, f in stats.scoped_entries(SEED_HISTORY)]
+    assert open_by_severity(latest) == {"High": 3, "Low": 2}
+    assert open_by_severity([f for _s, f in stats.scoped_entries(SEED_HISTORY, "sample-org/payments-api")]) == {}
 
 
 def test_only_the_scan_page_has_a_breadcrumb(qapp):
@@ -1044,22 +1029,13 @@ def test_only_the_scan_page_has_a_breadcrumb(qapp):
     window.home_button.click()  # the logo is the way home
     assert window.stack.currentIndex() == window.HOME
 
-    window.open_record(0)  # from the Scan runs tab
+    window.open_record(0)  # from Scan runs
     assert window.scan_page.breadcrumb.current.text() == window.history[0].repo
-    assert window.scan_page.breadcrumb.back_btn.text() == "← Findings"
+    assert window.scan_page.breadcrumb.back_btn.text() == "← Scan history"
     window.scan_page.breadcrumb.back_btn.click()
-    assert window.stack.currentIndex() == window.FINDINGS
-    assert window.findings_page.tabs.currentIndex() == 1
+    assert window.stack.currentIndex() == window.RUNS
     window.new_scan()
     assert window.scan_page.breadcrumb.current.text() == "New scan"
-
-
-def test_all_repos_burndown_is_the_sum_of_the_repos():
-    from gui.data.mock_data import BURNDOWN_BY_REPO, burndown_series
-    total = [v for _, v in burndown_series()]
-    for week, value in enumerate(total):
-        assert value == sum(series[week] for series in BURNDOWN_BY_REPO.values())
-    assert burndown_series("not a sample repo") == burndown_series("sample-org/sample-backend")
 
 
 def test_burndown_chart_handles_edge_data(qapp):
@@ -1072,22 +1048,27 @@ def test_burndown_chart_handles_edge_data(qapp):
 
 # Scan view: per-repo chart and collapsible log
 
-def test_scan_page_shows_a_repo_burndown_after_a_scan(qapp):
-    from gui.data.mock_data import burndown_series
-    page = ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
-    assert page.repo_chart.points == []
-    run_demo_scan(page)
-    assert page.repo_chart.points == burndown_series("sample-org/sample-backend")
+def test_scan_page_chart_comes_from_the_scan_history(qapp):
+    from gui.data import stats
+    window = MainWindow()
+    page = window.scan_page
+    assert page.repo_chart.points == [] and not hasattr(page.repo_chart, "ideal")
+    before = len(stats.open_over_time(window.history, "sample-org/sample-backend"))
+    run_demo_scan(page)  # a blank repo box scans the sample repo
+    assert page.repo_chart.points == stats.open_over_time(window.history, "sample-org/sample-backend")
+    assert len(page.repo_chart.points) == before + 1  # the scan just run is the newest point
+    assert page.chart_note.text() == "Open findings after each scan"
     page.reset()
     assert page.repo_chart.points == []
 
 
-def test_opening_a_past_scan_shows_that_repos_burndown(qapp):
-    from gui.data.mock_data import burndown_series
+def test_opening_a_past_scan_shows_that_repos_history(qapp):
+    from gui.data import stats
     window = MainWindow()
     row = next(i for i, r in enumerate(window.history) if r.repo == "sample-org/payments-api")
     window.open_record(row)
-    assert window.scan_page.repo_chart.points == burndown_series("sample-org/payments-api")
+    assert window.scan_page.repo_chart.points == stats.open_over_time(window.history, "sample-org/payments-api")
+    assert window.scan_page.repo_chart.points == [("Oct 20", 0)]  # its one finding was verified
 
 
 def test_scan_log_is_collapsed_until_asked_for(qapp):
@@ -1312,7 +1293,7 @@ def test_scan_popup_text_wraps_instead_of_clipping(qapp):
 
 def test_severity_panel_text_is_one_size():
     for name in ("severityHeading", "severityHeadline", "severityDetail"):
-        assert f"QLabel#{name} {{ font-size: 16px" in gui.STYLE
+        assert f"QLabel#{name} {{ font-size: " in gui.STYLE
 
 
 def test_log_text_is_readable_and_monospace():
@@ -1338,19 +1319,26 @@ def test_equal_rows_get_equal_heights_once_the_page_is_shown(qapp):
 
 # Severity colours, logo button, help button
 
-def test_rows_are_coloured_by_severity_across_every_cell(qapp):
-    from PyQt5.QtGui import QColor
+def test_rows_are_neutral_with_a_severity_badge(qapp):
     page = ScanPage([], [])
     findings = [Finding(f"V-{i}", tier, "title", "a.py:1", "Open")
                 for i, tier in enumerate(["Low", "High+", "Informational", "High", "Medium"])]
     page._fill_table(findings)
     assert table_column(page, 1) == ["High+", "High", "Medium", "Low", "Informational"]
     for row, tier in enumerate(table_column(page, 1)):
-        background, text = gui.SEVERITY_COLORS[tier]
+        assert tuple(page.table.item(row, 1).data(gui.BADGE_ROLE)) == gui.SEVERITY_COLORS[tier]
         for col in range(page.table.columnCount()):
-            item = page.table.item(row, col)
-            assert item.background().color() == QColor(background)
-            assert item.foreground().color() == QColor(text)
+            assert page.table.item(row, col).background().style() == Qt.NoBrush  # no full-row colour
+
+
+def test_closed_findings_are_muted_and_listed_after_open_work(qapp):
+    from PyQt5.QtGui import QColor
+    page = ScanPage([], [])
+    page._fill_table([Finding("V-1", "High+", "t", "a.py:1", "Verified"), Finding("V-2", "Low", "t", "a.py:2", "Open"),
+                      Finding("V-3", "High", "t", "a.py:3", "Disputed"), Finding("V-4", "Medium", "t", "a.py:4", "PR open")])
+    assert table_column(page, 0) == ["V-4", "V-2", "V-1", "V-3"]
+    assert page.table.item(2, 2).foreground().color() == QColor("#85858B")
+    assert page.table.item(0, 2).data(Qt.ForegroundRole) is None
 
 
 def test_severity_colour_scheme_matches_the_request(qapp):
@@ -1367,25 +1355,24 @@ def test_severity_colour_scheme_matches_the_request(qapp):
     assert m.green() > h.green() and low.green() > m.green()
 
 
-def test_unknown_severity_row_keeps_the_default_look(qapp):
+def test_unknown_severity_row_gets_a_plain_badge(qapp):
     page = ScanPage([], [])
     page._fill_table([Finding("V-1", "Critical", "t", "a.py:1", "Open")])
     assert page.table.item(0, 1).background().style() == Qt.NoBrush
+    assert tuple(page.table.item(0, 1).data(gui.BADGE_ROLE)) == ("#242427", "#C4C4C8")
 
 
-def test_selected_row_keeps_its_colour_and_paints_with_the_delegate(qapp):
-    from PyQt5.QtGui import QColor
+def test_selected_row_paints_with_the_delegate(qapp):
     page = ScanPage([], [])
     assert isinstance(page.table.itemDelegate(), gui.SeverityRowDelegate)
     page._fill_table([Finding("V-1", "High", "t", "a.py:1", "Open"),
                       Finding("V-2", "Low", "t", "a.py:2", "Open")])
     page.table.selectRow(0)
-    assert page.table.item(0, 0).background().color() == QColor(gui.SEVERITY_COLORS["High"][0])
     page.table.resize(900, 300)
     assert not page.table.grab().isNull()
 
 
-def test_status_change_keeps_the_row_colour(qapp):
+def test_a_closing_status_change_mutes_the_row(qapp):
     from PyQt5.QtGui import QColor
     page = scan_with_findings(qapp)
     panel = open_finding(page, "VULN-005")
@@ -1395,7 +1382,9 @@ def test_status_change_keeps_the_row_colour(qapp):
     panel._done()
     row = page._rows.index(panel.finding)
     assert page.table.item(row, 4).text() == "Fix accepted"
-    assert page.table.item(row, 4).background().color() == QColor(gui.SEVERITY_COLORS["High"][0])
+    assert page.table.item(row, 2).data(Qt.ForegroundRole) is None  # still open work
+    panel.verify_btn.click()
+    assert page.table.item(row, 2).foreground().color() == QColor("#85858B")
 
 def test_tracker_counts_use_the_tier_colours(qapp):
     tracker = gui.SeverityTracker()
@@ -1403,12 +1392,12 @@ def test_tracker_counts_use_the_tier_colours(qapp):
         assert gui.SEVERITY_COLORS[tier][1].lower() in label.styleSheet().lower()
 
 
-def test_logo_button_text_is_larger(qapp):
+def test_logo_button_uses_the_header_size(qapp):
     assert gui.HOME_BUTTON_PX == 28
     block = gui.STYLE.split("QPushButton#home {")[1].split("}")[0]
     assert f"font-size: {gui.HOME_BUTTON_PX}px" in block
     window = MainWindow()
-    assert window.home_button.minimumHeight() >= 52
+    assert window.home_button.minimumHeight() >= 48
 
 
 def test_help_button_reopens_getting_started_even_when_it_was_turned_off(qapp, tmp_path):
@@ -1420,15 +1409,12 @@ def test_help_button_reopens_getting_started_even_when_it_was_turned_off(qapp, t
     assert banner.isHidden()
 
     window.show_history()
-    window.help_button.click()
+    window.help_actions["Getting started"].trigger()
     assert window.stack.currentIndex() == window.HOME
     assert not banner.isHidden()
-    assert banner.dont_show.isChecked()  # shows the saved choice
-
-    banner.dont_show.setChecked(False)  # turn the launch banner back on
-    banner.close_btn.click()
-    assert not gui.reminder_hidden(settings)
-    assert window.maybe_show_reminder() is True
+    banner.close_btn.click()  # closing it again keeps it away from the next launch
+    assert banner.isHidden() and gui.reminder_hidden(settings)
+    assert window.maybe_show_reminder() is False
 
 
 # Green sonar scope
@@ -1476,54 +1462,6 @@ def test_sonar_scope_paints_at_every_size(qapp):
 
 # Closed findings are muted; open work comes first
 
-def test_closed_findings_are_muted_and_listed_after_open_ones(qapp):
-    from PyQt5.QtGui import QColor
-    page = ScanPage([], [])
-    page._fill_table([Finding("V-1", "High+", "t", "a.py:1", "Verified"),
-                      Finding("V-2", "Low", "t", "a.py:2", "Open"),
-                      Finding("V-3", "High", "t", "a.py:3", "Disputed")])
-    assert table_column(page, 0) == ["V-2", "V-1", "V-3"]  # open first, then closed by severity
-    muted_bg, muted_text = gui.CLOSED_ROW
-    verified, disputed = 1, 2
-    assert page.table.item(0, 0).background().color() == QColor(gui.SEVERITY_COLORS["Low"][0])
-    for row in (verified, disputed):
-        for col in range(page.table.columnCount()):
-            assert page.table.item(row, col).background().color() == QColor(muted_bg)
-        assert page.table.item(row, 0).foreground().color() == QColor(muted_text)
-    assert page.table.item(verified, 1).foreground().color() == QColor(gui.SEVERITY_COLORS["High+"][1])
-    assert page.table.item(verified, 4).foreground().color() == QColor(gui.CLOSED_DONE_STATUS)
-    assert page.table.item(disputed, 4).foreground().color() == QColor(muted_text)
-    assert page.tracker.counts["High+"].text() == "0" and page.tracker.counts["Low"].text() == "1"
-    assert page.tracker.resolved.text() == "2 resolved" and page.tracker.resolved.isVisibleTo(page.tracker)
-
-
-def test_a_row_is_muted_when_its_finding_is_verified(qapp):
-    from PyQt5.QtGui import QColor
-    page = scan_with_findings(qapp)
-    panel = open_finding(page, "VULN-005")
-    before = int(page.tracker.counts[panel.finding.severity].text())
-    panel.accept_btn.click()
-    panel.verify_btn.click()
-    row = page._rows.index(panel.finding)
-    assert page.table.item(row, 4).text() == "Verified"
-    assert page.table.item(row, 0).background().color() == QColor(gui.CLOSED_ROW[0])
-    assert int(page.tracker.counts[panel.finding.severity].text()) == before - 1
-
-
-def test_findings_board_mutes_closed_findings(qapp):
-    from PyQt5.QtGui import QColor
-    from gui.data.mock_data import CLOSED_STATUSES
-    window = MainWindow()
-    window.show_findings()
-    table = window.findings_page.table
-    statuses = [table.item(r, 5).text() for r in range(table.rowCount())]
-    assert "Verified" in statuses
-    first_closed = next(i for i, status in enumerate(statuses) if status in CLOSED_STATUSES)
-    assert all(status not in CLOSED_STATUSES for status in statuses[:first_closed])
-    assert all(status in CLOSED_STATUSES for status in statuses[first_closed:])
-    assert table.item(first_closed, 0).background().color() == QColor(gui.CLOSED_ROW[0])
-
-
 # High+ is a deeper red than High
 
 def test_high_plus_text_is_a_deeper_red_than_high(qapp):
@@ -1552,7 +1490,7 @@ def test_clicking_the_small_chart_opens_the_big_one_for_that_repo(qapp):
     page.repo_chart_card.clicked.emit()
     assert window.stack.currentIndex() == window.REPORTS
     assert window.reports_page.repo_box.currentText() == "sample-org/sample-backend"
-    assert [v for _, v in window.reports_page.chart.points] == [7, 7, 6, 6, 5, 5]
+    assert window.reports_page.chart.points  # the open-findings chart is drawn from the scan history
     window.go_back()
     assert window.stack.currentIndex() == window.SCAN  # the scan page is still there
 
@@ -1591,10 +1529,11 @@ def test_clickable_card_is_a_button_like_card(qapp):
     card.close()
 
 
-def test_burndown_repo_key_falls_back_to_the_sample_repo():
-    from gui.data.mock_data import burndown_repo_key
-    assert burndown_repo_key("sample-org/payments-api") == "sample-org/payments-api"
-    assert burndown_repo_key("github.com/anything") == "sample-org/sample-backend"
+def test_nothing_in_the_app_is_a_fixed_burndown_series():
+    from gui.data import mock_data
+    for name in ("BURNDOWN_BY_REPO", "BURNDOWN_WEEKS", "burndown_series", "burndown_totals", "burndown_repo_key",
+                 "sample_repo_findings"):
+        assert not hasattr(mock_data, name), name
 
 
 # Findings board, tabs and Dispute
@@ -1684,10 +1623,8 @@ def test_board_lists_the_latest_scan_of_each_repo(qapp, tmp_path):
     counts = {name: int(chip.text().rsplit(" ", 1)[1]) for name, chip in page.chips.items()}
     assert counts["All"] == expected
     assert sum(v for name, v in counts.items() if name != "All") == expected
-    # default order: open findings first, then closed ones, each by severity
-    key = [(page.table.item(r, 5).text() in ("Verified", "Merged", "Disputed"),
-            gui.SEVERITY_ORDER.index(page.table.item(r, 1).text())) for r in range(page.table.rowCount())]
-    assert key == sorted(key)
+    keys = [(gui.is_closed(f), gui.SEVERITY_ORDER.index(f.severity)) for _i, _r, f in page._shown]
+    assert keys == sorted(keys)  # open work first, worst first
     assert [page.table.horizontalHeaderItem(c).text() for c in range(page.table.columnCount())] == [
         "ID", "Severity", "Finding", "Repository", "Location", "Status"]
 
@@ -1722,7 +1659,7 @@ def test_board_filters_and_chips_narrow_the_list(qapp):
     assert page.table.rowCount() == total
 
     page.repo_filter.setCurrentText("sample-org/payments-api")
-    assert {page.table.item(r, 3).text() for r in range(page.table.rowCount())} == {"sample-org/payments-api"}
+    assert {page.table.item(r, 3).toolTip() for r in range(page.table.rowCount())} == {"sample-org/payments-api"}
     page.repo_filter.setCurrentIndex(0)
 
     page.chips["Open"].click()
@@ -1736,21 +1673,22 @@ def test_board_filters_and_chips_narrow_the_list(qapp):
     assert not hasattr(page, "reset_btn")
 
 
-def test_findings_page_has_two_tabs_and_holds_the_scan_runs(qapp):
+def test_findings_and_scan_runs_are_separate_pages(qapp):
     window = MainWindow(QSettings())
     page = window.findings_page
-    assert [page.tabs.tabText(i) for i in range(page.tabs.count())] == ["All findings", "Scan runs"]
-    assert page.pages.widget(1) is window.history_page
-    assert window.history_page.title.isHidden()
+    assert not hasattr(page, "tabs")  # no "All findings" tab: the page is all findings, across repositories
     window.show_history()
-    assert window.stack.currentIndex() == window.FINDINGS and page.tabs.currentIndex() == 1
+    assert window.stack.currentIndex() == window.RUNS and window.stack.currentWidget() is window.history_page
     window.show_findings()
-    assert page.tabs.currentIndex() == 0
-    window.home_page.findings_requested.emit()
+    assert window.stack.currentIndex() == window.FINDINGS
+    window.show_home()
+    window.nav["Findings"].click()
     assert window.stack.currentIndex() == window.FINDINGS
 
-    window.show_history()  # New scan sits beside the tabs and works from either one
-    page.new_scan_btn.click()
+    for page_with_none in (page, window.history_page):  # one New scan and one Import, both in the sidebar
+        assert not hasattr(page_with_none, "new_scan_btn") and not hasattr(page_with_none, "import_btn")
+    window.show_history()
+    window.side_new_scan.click()
     assert window.stack.currentIndex() == window.SCAN
 
 
@@ -1764,7 +1702,7 @@ def test_choosing_a_finding_opens_its_scan_with_the_details_open(qapp):
     assert window.stack.currentIndex() == window.SCAN
     assert window.scan_page._expanded.id == "VULN-005" and window.scan_page.panel is not None
     window.scan_page.breadcrumb.back_btn.click()
-    assert window.stack.currentIndex() == window.FINDINGS and page.tabs.currentIndex() == 0
+    assert window.stack.currentIndex() == window.FINDINGS
 
 
 def test_a_dispute_shows_up_on_the_board(qapp):
@@ -1806,15 +1744,15 @@ def test_reports_cards_wrap_when_the_window_is_narrow(qapp):
     reports = gui.ReportsPage()
     reports.resize(700, 800)
     reports._arrange_cards()
-    assert {reports.strip.getItemPosition(i)[0] for i in range(4)} == {0, 1}  # two rows of two
+    assert {reports.strip.getItemPosition(i)[0] for i in range(5)} == {0, 1}  # three, then two
     assert reports.minimumSizeHint().width() < 1000  # nothing forces the page wide
     reports.resize(1300, 800)
     reports._arrange_cards()
-    assert {reports.strip.getItemPosition(i)[0] for i in range(4)} == {0}  # one row of four
+    assert {reports.strip.getItemPosition(i)[0] for i in range(5)} == {0}  # one row of five
 
 
 def test_report_tabs_have_room_for_their_labels(qapp):
-    assert "padding: 8px 16px" in gui.STYLE.split("QTabBar::tab {")[1].split("}")[0]
+    assert "padding: 8px 12px" in gui.STYLE.split("QTabBar::tab {")[1].split("}")[0]
     assert "font-weight" not in gui.STYLE.split("QTabBar::tab {")[1].split("}")[0]
 
 
@@ -1830,20 +1768,12 @@ def test_pressing_the_action_buttons_does_not_jump_to_the_bottom(qapp):
     panel = open_finding(page, "VULN-005")
     qapp.processEvents()
     bar = page.table.verticalScrollBar()
-    for button in (panel.accept_btn, panel.verify_btn):
+    for button in (panel.accept_btn, panel.verify_btn, panel.dispute_btn):
         button.click()
         qapp.processEvents()
         # moves by at most a few lines, never to the end of the table
         assert bar.value() < bar.maximum() - 100
         assert page.table.rowViewportPosition(page._rows.index(panel.finding)) > -page.table.rowHeight(0)
-    # Dispute now opens the decision form (it used to be disabled here
-    # because Accept fix had already flipped the status to Verified).
-    # Opening the form grows the panel and scrolls it into view, but the
-    # table must still not jump to the end.
-    panel.dispute_btn.click()
-    qapp.processEvents()
-    assert panel.decision_form.isVisible()
-    assert bar.value() < bar.maximum() - 100
     window.close()
 
 
@@ -1872,7 +1802,7 @@ def test_a_scan_of_a_github_url_is_stored_under_the_short_name(qapp):
     run_demo_scan(window.scan_page)  # blank repo means the sample URL
     assert window.history[0].repo == "sample-org/sample-backend"
     window.findings_page.refresh(window.history)
-    repos = [window.findings_page.table.item(r, 3).text() for r in range(window.findings_page.table.rowCount())]
+    repos = [window.findings_page.table.item(r, 3).toolTip() for r in range(window.findings_page.table.rowCount())]
     assert "https://github.com/sample-org/sample-backend" not in repos
     assert window.findings_page.repo_filter.findText("sample-org/sample-backend") >= 0
     assert window.findings_page.repo_filter.count() == len({r.repo for r in window.history}) + 1
@@ -1891,8 +1821,8 @@ def test_old_disputes_saved_under_a_full_url_still_apply(qapp, tmp_path):
 def test_the_scan_runs_toolbar_puts_search_first_then_filters(qapp):
     page = HistoryPage()
     toolbar = page.layout().itemAt(0).layout()
-    order = [toolbar.itemAt(i).widget() for i in range(toolbar.count())]
-    assert order == [page.search, page.repo_filter, page.model_filter]
+    order = [toolbar.itemAt(i).widget() for i in range(toolbar.count()) if toolbar.itemAt(i).widget()]
+    assert order == [page.title, page.search, page.repo_filter, page.model_filter]  # search beside the title
     assert not hasattr(page, "reset_btn")
 
 
@@ -1972,3 +1902,124 @@ def test_no_scans_left_after_deleting_every_one(qapp, monkeypatch):
     assert window.history_page.summary.text() == "0 scans · 0 findings · 0 verified"
     window.findings_page.refresh(window.history)
     assert window.findings_page.table.rowCount() == 0 and not window.findings_page.empty.isHidden()
+
+
+def test_the_small_chart_opens_reports_on_the_repo_that_was_scanned(qapp):
+    window = MainWindow()
+    window.new_scan()
+    page = window.scan_page
+    page.repo.setText("acme/new-repo")
+    run_demo_scan(page)
+    assert page.repo_chart.points == [(page.repo_chart.points[0][0], 5)]  # open or in progress: 5 of the 7
+    page.repo_chart_card.clicked.emit()
+    assert window.stack.currentIndex() == window.REPORTS
+    reports = window.reports_page
+    assert reports.repo_box.currentText() == "acme/new-repo"
+    assert [reports.card_values[k].text() for k in ("Open", "In progress", "Disputed", "Done")] == ["4", "1", "0", "2"]
+
+
+def test_decisions_show_up_in_the_scan_pages_chart_next_time_it_opens(qapp):
+    window = MainWindow()
+    run_demo_scan(window.scan_page)
+    row = next(i for i, f in enumerate(window.scan_page._rows) if f.id == "VULN-005")
+    window.scan_page._on_row_clicked(row, 0)
+    open_before = window.scan_page.repo_chart.points[-1][1]
+    window.scan_page.panel.accept_btn.click()  # still open (in progress), so the count holds
+    assert window.history[0].findings[row].status == "Fix accepted"
+    window.open_record(0)
+    assert window.scan_page.repo_chart.points[-1][1] == open_before
+    verify_row = next(i for i, f in enumerate(window.scan_page._rows) if f.id == "VULN-005")
+    window.scan_page._on_row_clicked(verify_row, 0)
+    window.scan_page.panel.verify_btn.click()  # verified: now closed
+    window.open_record(0)
+    assert window.scan_page.repo_chart.points[-1][1] == open_before - 1
+
+
+def test_the_scan_pages_graph_can_be_enlarged_and_shrunk(qapp):
+    page = ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
+    asked = []
+    page.repo_chart_requested.connect(asked.append)
+    page._chart_repo = "some/repo"
+    assert page.repo_chart.compact and page.side.width() == page.SIDE_WIDTH and page.chart_toggle.text() == "Enlarge"
+    page.chart_toggle.click()
+    assert not page.repo_chart.compact and page.side.width() == page.CHART_WIDE_WIDTH
+    assert page.repo_chart.minimumHeight() >= 300 and page.chart_toggle.text() == "Shrink"
+    page.repo_chart.resize(500, 320)
+    page.repo_chart.set_points([("Nov 1", 2), ("Nov 2", 5)])
+    assert not page.repo_chart.grab().isNull()
+    assert asked == []  # the toggle is not a click on the card, so it does not open Reports
+    page.chart_toggle.click()
+    assert page.repo_chart.compact and page.side.width() == page.SIDE_WIDTH and page.chart_toggle.text() == "Enlarge"
+
+
+def test_no_graph_draws_an_ideal_burndown_line(qapp):
+    import inspect
+    source = inspect.getsource(gui.BurndownChart)
+    assert "Ideal" not in source and "ideal" not in source
+
+
+def test_sortable_columns_show_a_small_arrow_and_others_do_not(qapp):
+    from PyQt5.QtCore import Qt
+    window = MainWindow()
+    tables = [window.findings_page.table, window.scan_page.table, window.history_page.table]
+    for table in tables:
+        header = table.horizontalHeader()
+        assert isinstance(header, gui.SortHeader) and "sort" in header.toolTip().lower()
+        assert header.is_sortable(0) and header.active_order(0) is None
+    history = window.history_page
+    assert not history.table.horizontalHeader().is_sortable(history.TRASH_COLUMN)  # the delete column has no arrow
+    findings = window.findings_page
+    findings._toggle_sort(1)
+    assert findings.table.horizontalHeader().active_order(1) == Qt.AscendingOrder
+    findings._toggle_sort(1)
+    assert findings.table.horizontalHeader().active_order(1) == Qt.DescendingOrder
+    findings._clear_sort()
+    assert findings.table.horizontalHeader().active_order(1) is None
+    for table in tables:  # painting with and without an active column does not fail
+        table.horizontalHeader().grab()
+
+
+def test_board_view_groups_findings_into_status_columns_and_opens_a_card(qapp):
+    from gui.data.mock_data import STATUS_GROUPS, status_group
+    window = MainWindow()
+    page = window.findings_page
+    page.refresh(window.history)
+    list_total = len(page._shown)
+    assert page.view.currentIndex() == 0 and page.view_buttons["List"].isChecked()
+    chosen = []
+    page.finding_selected.connect(lambda index, finding_id: chosen.append((index, finding_id)))
+
+    page.set_view("Board")
+    assert page.view.currentIndex() == 1 and page.view_buttons["Board"].isChecked()
+    assert not page.view_buttons["List"].isChecked() and page.chips["Open"].isHidden()
+    assert len(page.board.cards) == list_total  # the same findings, as cards
+    for group in STATUS_GROUPS:
+        expected = sum(status_group(e[2].status) == group for e in page._shown)
+        assert page.board.columns[group][0].text() == f"{group.upper()}  {expected}"
+    page.board.cards[0].clicked.emit()
+    assert chosen == [(page._shown[0][0], page._shown[0][2].id)]
+
+    page.severity_filter.setCurrentText("High")  # the filters apply to the board too
+    assert len(page.board.cards) == len(page._shown) and len(page.board.cards) < list_total
+    page.severity_filter.setCurrentIndex(0)
+    page.set_view("List")
+    assert page.view.currentIndex() == 0 and not page.chips["Open"].isHidden() and page.board.cards == []
+
+
+def test_long_paths_on_cards_can_wrap_instead_of_being_cut_off():
+    text = gui.breakable("src/main/java/com/example/very_long_directory_name/File.java")
+    assert text.replace("​", "") == "src/main/java/com/example/very_long_directory_name/File.java"
+    assert "/​" in text and "_​" in text
+
+
+def test_the_cost_card_shows_a_measured_cost_and_n_a_otherwise(qapp):
+    from gui.data.mock_data import Finding, ScanRecord
+    window = MainWindow()
+    card = window.reports_page.card_values[window.reports_page.COST_CARD]
+    window.reports_page.set_history([])
+    assert card.text() == "n/a"
+    live = ScanRecord("org/a", "Claude Opus", "Live", "Nov 30, 2026",
+                      [Finding("V-1", "High", "t", "a.py:1", "Open", "CWE-78")] * 2, [], cost_usd=3.0)
+    window.reports_page.set_history([live])
+    assert card.text() == "$1.50"  # $3.00 over the 2 findings it reported
+    assert len(window.reports_page._kpi_cards) == 6

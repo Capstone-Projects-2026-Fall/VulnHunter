@@ -126,9 +126,9 @@ Fix runs on Claude Opus, whatever model scanned the repo. The scan model dropdow
 1. Click New Scan. Pick a repo from the recent repos list (the last 5 repos, newest first, click to fill) or paste a repo URL, or use Browse to pick a local folder.
 2. Uncheck **Demo**, press Scan, and confirm the cost warning.
 3. The scan is read-only: the scanner never runs code from the repo (Bash is blocked). A scan takes from a few minutes to about an hour. **Stop scan** ends it.
-4. The radar popup is modal, so the GUI waits while the scan runs. The popup shows the current stage and live log lines, and the scan page also shows the stage and an elapsed timer inline.
+4. The radar popup is modal, so the GUI waits while the scan history. The popup shows the current stage and live log lines, and the scan page also shows the stage and an elapsed timer inline.
 
-Cheap first test, to prove a live scan runs end to end:
+Cheap first test, to prove a live scan history end to end:
 
 - Repo: https://github.com/TahaAnwar24/bipolar-stigma
 - Result on Dec 1, 2026: 0 findings, about $0.06 with DeepSeek.
@@ -140,7 +140,21 @@ Then a vulnerable repo, to prove the scan finds things:
 
 ## Step 8. Check history
 
-Live scans are saved to `~/.vulnhunter_gui/history.json` and survive a restart. Scan clones and result files are under `~/VulnHunterScans/` (on Windows, `C:\Users\<user>\VulnHunterScans\`). Close the GUI, reopen it, and your live scans should still be in Scan runs.
+Live scans are saved to `~/.vulnhunter_gui/history.json` and survive a restart. Scan clones and result files are under `~/VulnHunterScans/` (on Windows, `C:\Users\<user>\VulnHunterScans\`). Close the GUI, reopen it, and your live scans should still be in Scan history.
+
+## Imports, reports and the board
+
+**Import a real scan:** click **Import results** in the sidebar and pick the `README.md` inside a VulnHunt results folder, or a `.zip` of that folder. The GUI reads the report into findings, with the report's own data flow, fix and PoC link. Imported scans are marked *Imported* and come back at the next launch until you delete them. Nothing in the folder is run, and tokens and duration show n/a because the report does not carry them.
+
+**Reports are computed from your scans:** every number and chart on the Reports page is worked out from the scans and findings in the app, so it changes when you run or delete a scan, import results, or accept, verify or dispute a finding. Overview shows findings by status, severity, weakness type and repository, and open findings after each scan. Providers compares models (and which findings two models share on one repo). Quality shows review outcomes such as the dispute rate. Tokens, time and cost show n/a until a scan measures them (only live scans report a cost). The built-in sample scans are invented data; scans you import or run are included as they are added.
+
+**See what the agents did:** on Reports, open the **Agents** tab and click **Open Agent Logs**, then choose a scan's logs folder (the one holding `orchestrator_session.jsonl` and `subagents/`). You get a timeline of every agent, its tokens, tools and model, and flags for agents that did not hand back a result, repeated the same call, or used far more output than the others. The flags are signals to look at, not verdicts. Logs that carry the same run id as an imported scan fill in that scan's Tokens and Duration. No price is applied, so no cost is shown. The logs hold full prompts and local paths: keep them out of git.
+
+**Findings board and history:** the Findings page can show **List** or **Board** (one column per status, one card per finding). Column titles carry small sort arrows. Every scan, import and decision (fix accepted, verified, disputed with its reason) is added to an activity history, shown as Recent activity on Reports and as History inside each finding; it is kept between sessions. **Import results** accepts a `.zip` of a results folder or its `README.md`; zips are unpacked into the app's own folder with checks against unsafe paths, links and oversized archives.
+
+**Open in GitHub:** an imported or live finding whose report names a GitHub repository links to the exact file and line at the scanned commit.
+
+**Live scan warnings:** the scan page warns when an agent makes the same call three times, or the scan passes 1M input and output tokens. The scan keeps running.
 
 ## Step 9. Fix a finding
 
@@ -167,7 +181,7 @@ Run `gui\build_exe.cmd` (or `gui/build_exe.sh`). The result is `dist/VulnHunterG
 ### Known limits
 
 - The `.exe` build does not include the fix session yet (run from source to fix findings).
-- The Reports page and the burndown charts still use sample data.
+- Reports and charts are worked out from the scans in the app; sample scans, if loaded, are invented.
 - `/vulnhunter-fix` checks that the installed skills match the upstream repo; installs from this fork fail that check. Reply *continue anyway* in the Fix session, or install the skills from an upstream clone.
 - The skills are tuned for Claude Opus; DeepSeek works, with best-effort fix quality.
 - Dispute is still mocked, and works on sample data only.

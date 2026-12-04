@@ -21,6 +21,39 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _sample_scans_on(monkeypatch):
+    """Most tests were written against the built-in sample scans, which a real first launch does not show."""
+    from gui import main_gui
+    monkeypatch.setattr(main_gui, "SAMPLES_BY_DEFAULT", True)
+
+
+@pytest.fixture(autouse=True)
+def _close_windows_after_each_test():
+    """Close the windows a test made and stop them watching the app's events. Each main window watches every event
+    in the app, so windows left listening by earlier tests make every later test slower and slower. They are not
+    deleted here: a timer a test started may still touch them."""
+    yield
+    from PyQt5.QtWidgets import QApplication, QMainWindow
+    app = QApplication.instance()
+    if app is None:
+        return
+    for widget in app.topLevelWidgets():
+        if isinstance(widget, QMainWindow):
+            app.removeEventFilter(widget)
+        if widget.isVisible():
+            widget.close()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_history_and_no_cost_question(monkeypatch, tmp_path):
+    """Never read or write the real scan history, and answer the "spends real tokens" question with yes:
+    a message box cannot open on the offscreen screen."""
+    from gui import main_gui
+    monkeypatch.setattr(main_gui, "default_history_path", lambda: tmp_path / "history.json")
+    monkeypatch.setattr(main_gui.ScanPage, "_ask_confirm_live", lambda self, model, repo: True)
+
+
+@pytest.fixture(autouse=True)
 def _temp_qsettings(tmp_path):
     """Every QSettings in a test uses an INI file under this test's tmp_path.
 

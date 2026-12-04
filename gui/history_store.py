@@ -50,6 +50,8 @@ def record_from_dict(data: dict):
             duration=str(data.get("duration", "n/a")),
             results_dir=str(data.get("results_dir", "")),
             clone_dir=str(data.get("clone_dir", "")),
+            run_id=str(data.get("run_id", "")),
+            cost_usd=None if data.get("cost_usd") is None else float(data["cost_usd"]),
         )
     except (TypeError, ValueError, AttributeError):
         return None

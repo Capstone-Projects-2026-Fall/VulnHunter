@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from gui.data.mock_data import Finding, ScanRecord, split_location
+from gui.data.results_parser import github_link
 
 # Report status -> GUI status. The audit never edits source files, so a "Fixed" finding has a
 # validated fix proposed, not applied.
@@ -142,6 +143,7 @@ def parse_report(results_dir):
             status=STATUS_MAP.get(row.get("status", "").lower(), "Open"),
             cwe=cwe.group(0) if cwe else "",
             details=details,
+            github_url=github_link(report.repository, report.branch, _location(fields)),
         ))
     report.complete = True
     return report
@@ -168,6 +170,7 @@ def to_record(report, model, output, tokens="n/a", duration="n/a"):
         tokens=tokens,
         duration=duration,
         results_dir=str(report.results_dir),
+        run_id=report.results_dir.name,  # agent logs of the same run carry it
     )
 
 

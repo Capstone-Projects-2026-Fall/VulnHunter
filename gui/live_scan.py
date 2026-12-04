@@ -31,6 +31,8 @@ _PHASE_MARKERS = [
 ]
 
 STOP_GRACE_MS = 3000
+REPEAT_LIMIT = 3  # the same tool call with the same input this many times looks like a loop
+TOKEN_WARNING = 1_000_000  # input and output tokens; cache reads are not counted
 
 # Stages shown in the inline scan status on the Scan page, in order. A live scan
 # never reports a total, so the bar is indeterminate and the stage is the progress.
@@ -163,6 +165,7 @@ class LiveScan(QObject):
     finished = pyqtSignal(object, str, str)
     verified = pyqtSignal(object)
     failed = pyqtSignal(str)
+    alert = pyqtSignal(str)  # looks stuck, or is using a lot of tokens; the scan keeps running
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -179,6 +182,10 @@ class LiveScan(QObject):
         self._stopping = False
         self._done = False
         self._token_total = 0
+        self.cost_usd = None  # as the CLI reports it, if it does
+        self._calls = {}  # (agent, tool, input) -> times seen
+        self._work_tokens = {}  # message id -> input + output tokens
+        self._warned_tokens = False
         self._seen_init = False
         self._started = 0.0
 
@@ -341,6 +348,7 @@ class LiveScan(QObject):
             if self._seen_init:  # every turn re-announces the model
                 return
             self._seen_init = True
+        self._watch(event)
         lines, paths = describe_event(event, self.target or Path("."))
         for entry in lines:
             self.line.emit(entry)
@@ -351,6 +359,31 @@ class LiveScan(QObject):
             total = sum(int(usage.get(k) or 0) for k in (
                 "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
             self._token_total += total  # each turn reports its own usage
+            if event.get("total_cost_usd") is not None:  # already a running total
+                self.cost_usd = float(event["total_cost_usd"])
+
+    def _watch(self, event):
+        """Raise an alert for a repeated identical tool call, or once past the token warning."""
+        if event.get("type") != "assistant":
+            return
+        message = event.get("message") or {}
+        for block in message.get("content") or []:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                key = (event.get("parent_tool_use_id"), block.get("name", "?"),
+                       json.dumps(block.get("input") or {}, sort_keys=True))
+                self._calls[key] = self._calls.get(key, 0) + 1
+                if self._calls[key] == REPEAT_LIMIT:
+                    self.alert.emit(f"An agent made the same {key[1]} call {REPEAT_LIMIT} times with the same input. "
+                                    "It may be stuck in a loop and burning tokens.")
+        usage = message.get("usage") or {}
+        if usage:  # a message is repeated once per block: count each once
+            self._work_tokens[message.get("id")] = sum(int(usage.get(k) or 0)
+                                                       for k in ("input_tokens", "output_tokens"))
+            total = sum(self._work_tokens.values())
+            if total >= TOKEN_WARNING and not self._warned_tokens:
+                self._warned_tokens = True
+                self.alert.emit(f"This scan has used {short_number(total)} input and output tokens, past the "
+                                f"{short_number(TOKEN_WARNING)} warning limit. It is still running.")
 
     def _set_phase(self, phase):
         if phase != self._phase:

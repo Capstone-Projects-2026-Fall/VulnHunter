@@ -465,7 +465,7 @@ def test_scan_page_runs_a_live_scan(qapp, fake_claude, target, tmp_path, monkeyp
     assert page.table.rowCount() == 3
     assert "sample results" not in page.banner.label.text()
     assert page.progress is None and page.scan_btn.isEnabled()
-    assert page.repo_chart_card.isHidden()
+    assert not page.repo_chart_card.isHidden()  # the chart is worked out from the real scan history
     # Saved for the next session, with its findings' report details.
     again = gui.MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
                            history_path=history_path)
@@ -837,6 +837,8 @@ def test_fix_session_log_stays_in_its_window(qapp, fake_claude, target, tmp_path
         def show(self):
             pass
 
+    # Fix needs a verified Claude key: without one the app shows a message box, which cannot open offscreen.
+    page.fix_connection_source = lambda: {"api_key": "test-key"}
     monkeypatch.setattr(gui, "FixSession", FakeSession)
     monkeypatch.setattr(gui, "fix_prerequisites", lambda: "")
     monkeypatch.setattr(gui, "scan_metadata", lambda repo: ("main [abc1234]", "https://github.com/me/toy-app"))

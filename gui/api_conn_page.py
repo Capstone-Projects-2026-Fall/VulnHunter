@@ -18,7 +18,7 @@ PROVIDERS = {
                  "model_id": "deepseek-v4-pro", "auth_mode": "deepseek"},
 }
 
-GREEN, RED, BLUE, MUTED = "#4ADE80", "#F87171", "#38BDF8", "#7F93AD"
+GREEN, RED, BLUE, MUTED = "#4ADE80", "#F87171", "#6CB6FF", "#85858B"
 
 
 def eye_icon(slashed):
@@ -68,11 +68,6 @@ class ConnectWorker(QThread):
                     model=self.cfg["model_id"], max_tokens=8,
                     messages=[{"role": "user", "content": "ping"}])
                 self.done.emit(True, f"Model: {reply.model}")
-            else:
-                from google import genai  # pip install google-genai
-                genai.Client(api_key=self.cfg["api_key"]).models.generate_content(
-                    model=self.cfg["model_id"], contents="ping")
-                self.done.emit(True, f"Model: {self.cfg['model_id']}")
         except ImportError as e:
             self.done.emit(False, f"Missing package '{e.name}'. Install it with pip, then retry.")
         except Exception as e:
@@ -138,7 +133,8 @@ class ApiConnectorPage(QWidget):
         form.setVerticalSpacing(12)
         form.addRow("Provider", self.provider_box)
         form.addRow("API key", key_row)
-        form.addRow("Model ID", self.model_id)
+        self.model_label = QLabel("Model ID")
+        form.addRow(self.model_label, self.model_id)
         form.addRow(self.base_label, self.base_url)
         form.addRow(self.auth_label, self.auth_mode)
 
@@ -156,6 +152,7 @@ class ApiConnectorPage(QWidget):
         self.status = QLabel("")
         self.status.setWordWrap(True)
         note = QLabel("Your key stays in memory for this session only and is never saved to disk.")
+        note.setWordWrap(True)
         note.setStyleSheet(f"color: {MUTED}; font-size: 12px;")
 
         card = QFrame()
@@ -215,6 +212,13 @@ class ApiConnectorPage(QWidget):
         show = self.advanced_toggle.isChecked()
         for w in (self.base_label, self.base_url):
             w.setVisible(show)
+        # For Claude and DeepSeek this model only checks the key; scans use the model picked on the scan page.
+        check_only = self._current in ("claude", "deepseek")
+        self.model_label.setText("Key check model" if check_only else "Model ID")
+        self.model_id.setToolTip("Used only to check the key. Scans use the model picked on the scan page."
+                                 if check_only else "")
+        for w in (self.model_label, self.model_id):
+            w.setVisible(show or not check_only)
         show_auth = show and self._current == "deepseek"
         for w in (self.auth_label, self.auth_mode):
             w.setVisible(show_auth)

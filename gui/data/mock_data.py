@@ -24,6 +24,17 @@ class Finding:
     decision: str = ""  # "Disputed" once a reviewer has decided (mock only)
     reason: str = ""
     note: str = ""
+    # Filled when the finding was read from a real results folder (see results_parser.py).
+    imported: bool = False
+    entry_point: str = ""
+    data_flow: str = ""
+    impact: str = ""
+    root_cause: str = ""
+    fix: str = ""
+    poc_path: str = ""  # absolute path of the PoC file, only if it exists inside the results folder
+    location_detail: str = ""  # the location cell as written, with its notes
+    report_status: str = ""  # the status in the report (Confirmed, Fixed, Verified)
+    github_url: str = ""  # the flagged file and line on GitHub, when the report names a GitHub repository
     details: dict = field(default_factory=dict)  # live findings: report text and the scanned folder
 
     @property
@@ -41,6 +52,11 @@ class ScanRecord:
     output: list
     tokens: str = "n/a"
     duration: str = "n/a"
+    source: str = ""  # the results folder an imported scan was read from
+    run_id: str = ""  # the results folder name, which the agent logs of the same run also carry
+    logs: str = ""  # the agent logs folder linked to this scan, if any
+    cost_usd: float = None  # what the scan cost, as the Claude Code CLI reported it; None if not reported
+    name: str = ""  # a name the person typed for this scan run
     results_dir: str = ""  # live scans: the *_VULNHUNT_RESULTS_* folder
     clone_dir: str = ""
 
@@ -235,39 +251,7 @@ SEED_HISTORY = [
 ]
 
 
-# SAMPLE DATA (invented): open findings per week for each sample repo, for the burndown
-# charts. Not real scan results.
 ALL_REPOS = "All repos"
-BURNDOWN_WEEKS = ["Week 1", "Week 2", "Week 3", "Week 4", "Week 5", "Week 6"]
-BURNDOWN_BY_REPO = {
-    "sample-org/sample-backend": [7, 7, 6, 6, 5, 5],
-    "sample-org/payments-api": [1, 1, 1, 1, 0, 0],
-    "sample-org/clean-service": [0, 0, 0, 0, 0, 0],
-}
-# The demo replay always produces this repo's sample findings, so its chart stands in for any repo.
-DEFAULT_BURNDOWN_REPO = "sample-org/sample-backend"
-
-
-def burndown_series(repo=ALL_REPOS):
-    """[(week label, open findings), ...] for one sample repo, or summed across all of them."""
-    if repo == ALL_REPOS:
-        values = [sum(week) for week in zip(*BURNDOWN_BY_REPO.values())]
-    else:
-        values = BURNDOWN_BY_REPO.get(repo, BURNDOWN_BY_REPO[DEFAULT_BURNDOWN_REPO])
-    return list(zip(BURNDOWN_WEEKS, values))
-
-
-def burndown_repo_key(repo):
-    """The sample repo whose burndown stands in for `repo` (itself if it has one)."""
-    return repo if repo in BURNDOWN_BY_REPO else DEFAULT_BURNDOWN_REPO
-
-
-def burndown_totals(series):
-    """(open, closed, total) from a burndown series: total is the first point, open the last."""
-    if not series:
-        return 0, 0, 0
-    total, still_open = series[0][1], series[-1][1]
-    return still_open, total - still_open, total
 
 
 # Scan phases shown in the scanning popup, in the order the scan log reaches them.
@@ -348,16 +332,6 @@ def open_by_severity(findings):
     """{tier: number of open findings} for the tiers that have any, highest first."""
     return {tier: n for tier in SEVERITY_ORDER
             if (n := sum(f.severity == tier and is_open(f) for f in findings))}
-
-
-def sample_repo_findings(repo=ALL_REPOS):
-    """The sample findings of one repo's latest sample scan, or of every repo."""
-    latest = {}
-    for record in SEED_HISTORY:
-        latest.setdefault(record.repo, record.findings)
-    if repo == ALL_REPOS:
-        return [f for findings in latest.values() for f in findings]
-    return list(latest.get(repo, []))
 
 
 # The findings board groups the statuses a finding can have into four columns of work.
