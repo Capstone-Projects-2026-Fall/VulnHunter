@@ -1898,10 +1898,6 @@ class HistoryPage(QWidget):
         super().__init__()
         self.title = QLabel("Scan runs")
         self.title.setObjectName("statsTitle")
-        title_row = QHBoxLayout()
-        title_row.setSpacing(10)
-        title_row.addWidget(self.title)
-        title_row.addStretch()
         self._filling = False  # True while rows are being built, so that is not taken for typing a new name
 
         self.repo_filter = QComboBox()
@@ -1915,8 +1911,10 @@ class HistoryPage(QWidget):
         self.repo_filter.currentIndexChanged.connect(self._render)
         self.model_filter.currentIndexChanged.connect(self._render)
         self.search.textChanged.connect(self._render)
-        toolbar = QHBoxLayout()
+        toolbar = QHBoxLayout()  # the page title, with search and filters beside it
         toolbar.setSpacing(8)
+        toolbar.addWidget(self.title)
+        toolbar.addSpacing(16)
         toolbar.addWidget(self.search, 1)
         toolbar.addWidget(self.repo_filter)
         toolbar.addWidget(self.model_filter)
@@ -1963,7 +1961,6 @@ class HistoryPage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(12)
-        layout.addLayout(title_row)
         layout.addLayout(toolbar)
         layout.addWidget(self.summary)
         layout.addWidget(self.table, 1)
@@ -2343,15 +2340,10 @@ class FindingsPage(QWidget):
 
         title = QLabel("Findings")
         title.setObjectName("statsTitle")
-        title_row = QHBoxLayout()
-        title_row.setSpacing(10)
-        title_row.addWidget(title)
-        title_row.addStretch()
-
+        self.title = title
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(10)
-        layout.addLayout(title_row)
         layout.addWidget(self._build_board(), 1)
 
     def _build_board(self):
@@ -2366,8 +2358,10 @@ class FindingsPage(QWidget):
         for box in (self.repo_filter, self.severity_filter):
             box.currentIndexChanged.connect(self._render)
         self.search.textChanged.connect(self._render)
-        toolbar = QHBoxLayout()
+        toolbar = QHBoxLayout()  # the page title, with search and filters beside it
         toolbar.setSpacing(8)
+        toolbar.addWidget(self.title)
+        toolbar.addSpacing(16)
         toolbar.addWidget(self.search, 1)
         toolbar.addWidget(self.repo_filter)
         toolbar.addWidget(self.severity_filter)

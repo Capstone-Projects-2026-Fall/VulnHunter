@@ -1751,9 +1751,9 @@ def test_old_disputes_saved_under_a_full_url_still_apply(qapp, tmp_path):
 
 def test_the_scan_runs_toolbar_puts_search_first_then_filters(qapp):
     page = HistoryPage()
-    toolbar = page.layout().itemAt(1).layout()
-    order = [toolbar.itemAt(i).widget() for i in range(toolbar.count())]
-    assert order == [page.search, page.repo_filter, page.model_filter]
+    toolbar = page.layout().itemAt(0).layout()
+    order = [toolbar.itemAt(i).widget() for i in range(toolbar.count()) if toolbar.itemAt(i).widget()]
+    assert order == [page.title, page.search, page.repo_filter, page.model_filter]  # search beside the title
     assert not hasattr(page, "reset_btn")
 
 
