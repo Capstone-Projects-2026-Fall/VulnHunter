@@ -290,3 +290,58 @@ def test_other_columns_still_open_the_scan_and_there_are_no_rename_buttons(qapp,
     assert not hasattr(window.findings_page, "start_rename")
     window.home_page.rows_shown()[0].click()
     assert not hasattr(window.scan_page.panel, "rename_btn")
+
+
+def test_real_findings_cannot_be_marked_fixed_or_verified_by_the_mock_buttons(qapp):
+    finding = Finding("V-1", "High", "t", "a.py:1", "Open", "CWE-78", imported=True)
+    panel = gui.FindingPanel(finding)
+    assert not panel.accept_btn.isEnabled() and not panel.verify_btn.isEnabled() and panel.dispute_btn.isEnabled()
+    assert "not connected" in panel.action_note.text() and "not connected" in panel.accept_btn.toolTip()
+    sample = gui.FindingPanel(Finding("V-2", "High", "t", "a.py:1", "Open", "CWE-78"))
+    assert sample.accept_btn.isEnabled()
+
+
+def test_an_old_mocked_status_is_not_restored_onto_a_real_finding(qapp, tmp_path):
+    settings = QSettings(str(tmp_path / "m.ini"), QSettings.IniFormat)
+    gui.save_status(settings, "org/a", Finding("V-1", "High", "t", "a.py:1", "Verified", "CWE-78"))
+    real = Finding("V-1", "High", "t", "a.py:1", "Open", "CWE-78", imported=True)
+    sample = Finding("V-1", "High", "t", "a.py:1", "Open", "CWE-78")
+    gui.apply_disputes(settings, "org/a", [real, sample])
+    assert real.status == "Open" and sample.status == "Verified"
+
+
+def test_the_dispute_form_scrolls_into_view(qapp, tmp_path):
+    window = MainWindow(settings=QSettings(str(tmp_path / "d.ini"), QSettings.IniFormat))
+    window.resize(*gui.MIN_WINDOW_SIZE)
+    window.show()
+    window.home_page.rows_shown()[0].click()
+    for _ in range(5):
+        qapp.processEvents()
+    page = window.scan_page
+    page.panel.dispute_btn.click()
+    for _ in range(5):
+        qapp.processEvents()
+    button = page.panel.decision_save
+    bottom = button.mapTo(page.table.viewport(), button.rect().bottomLeft()).y()
+    assert 0 < bottom <= page.table.viewport().height(), (bottom, page.table.viewport().height())
+
+
+def test_demo_is_unticked_for_a_new_scan_once_a_key_is_connected(qapp, tmp_path):
+    window = MainWindow(settings=QSettings(str(tmp_path / "c.ini"), QSettings.IniFormat))
+    window.new_scan()
+    assert window.scan_page.demo.isChecked()  # no key: demo
+    window.connector_page.connected.emit("claude", "Claude (Anthropic)")
+    assert not window.scan_page.demo.isChecked()
+    window.new_scan()
+    assert not window.scan_page.demo.isChecked()
+    window.connector_page.disconnected.emit()
+    window.new_scan()
+    assert window.scan_page.demo.isChecked()
+
+
+def test_the_key_check_model_is_tucked_under_advanced_for_claude(qapp, tmp_path):
+    window = MainWindow(settings=QSettings(str(tmp_path / "a.ini"), QSettings.IniFormat))
+    page = window.connector_page
+    assert page.model_id.isHidden()
+    page.advanced_toggle.setChecked(True)
+    assert not page.model_id.isHidden() and page.model_label.text() == "Key check model"

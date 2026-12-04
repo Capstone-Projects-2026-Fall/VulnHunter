@@ -2632,7 +2632,7 @@ def apply_disputes(settings, repo, findings):
         saved = disputes.get(key)
         if isinstance(saved, dict):
             apply_decision(finding, "Disputed", str(saved.get("reason", "")), str(saved.get("note", "")))
-        elif key in statuses:
+        elif key in statuses and not finding.imported:  # a real finding was never really fixed or verified here
             finding.status = statuses[key]
 
 
@@ -3026,6 +3026,7 @@ class FindingPanel(QFrame):
                          "Nothing was changed.")
     VERIFIED_NOTE = "Verified (sample verdict: fixed). Mocked: nothing was actually checked."
     REASON_PROMPT = "Choose a reason"
+    NOT_CONNECTED = "Accept fix and Verify are not connected to real findings in this version. Dispute still works."
 
     def __init__(self, finding):
         super().__init__()
@@ -3221,6 +3222,11 @@ class FindingPanel(QFrame):
         self.verify_btn.setEnabled(can_verify)
         self.verify_btn.setToolTip("Check that the fix resolved the finding (mocked on sample data)." if can_verify
                                    else "Accept the fix first.")
+        if finding.imported:  # a real finding: the mocked buttons would record a fix or a check that never happened
+            for button in (self.accept_btn, self.verify_btn):
+                button.setEnabled(False)
+                button.setToolTip(self.NOT_CONNECTED)
+            self._note(self.NOT_CONNECTED)
         if finding.decision:
             text = f"{finding.decision}: {finding.reason}"
             if finding.note:
@@ -3849,8 +3855,10 @@ class ScanPage(QWidget):
             return
         bottom = self.table.rowViewportPosition(self._detail_row) + self.table.rowHeight(self._detail_row)
         overflow = bottom - self.table.viewport().height()
-        # Never scroll the finding's own row out of view: a tall panel shows its top first.
-        overflow = min(overflow, self.table.rowViewportPosition(self._detail_row - 1))
+        # Never scroll the finding's own row out of view: a tall panel shows its top first. An open dispute form is
+        # what the person is filling in, so then the bottom of the panel comes into view.
+        if self.panel is None or self.panel.decision_form.isHidden():
+            overflow = min(overflow, self.table.rowViewportPosition(self._detail_row - 1))
         if overflow > 0:
             bar = self.table.verticalScrollBar()
             bar.setValue(bar.value() + overflow)
@@ -4587,6 +4595,8 @@ class MainWindow(QMainWindow):
 
     def on_llm_connected(self, provider_key, provider_label):
         self.connected_provider = (provider_key, provider_label)
+        if not self.scan_page.live_running() and not self.scan_page._findings:
+            self.scan_page.demo.setChecked(False)
         self.status_pill.set_state("ok", f"Connected to {provider_label}")
         # Step one of Getting started is done: the card goes away by itself and stays away next time.
         self.home_page.set_getting_started_visible(False)
@@ -4694,6 +4704,8 @@ class MainWindow(QMainWindow):
     def new_scan(self):
         self._set_scan_origin(self.RUNS)
         self.scan_page.reset()
+        if self.connected_provider and not self.scan_page.live_running():
+            self.scan_page.demo.setChecked(False)  # a connected person expects a real scan (it still asks first)
         self._navigate_to(self.SCAN)
 
     def open_record(self, row):

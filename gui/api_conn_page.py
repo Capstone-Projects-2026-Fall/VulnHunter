@@ -124,7 +124,8 @@ class ApiConnectorPage(QWidget):
         form.setVerticalSpacing(12)
         form.addRow("Provider", self.provider_box)
         form.addRow("API key", key_row)
-        form.addRow("Model ID", self.model_id)
+        self.model_label = QLabel("Model ID")
+        form.addRow(self.model_label, self.model_id)
         form.addRow(self.base_label, self.base_url)
         form.addRow(self.auth_label, self.auth_mode)
 
@@ -202,6 +203,13 @@ class ApiConnectorPage(QWidget):
         show = self.advanced_toggle.isChecked()
         for w in (self.base_label, self.base_url):
             w.setVisible(show)
+        # For Claude and DeepSeek this model only checks the key; scans use the model picked on the scan page.
+        check_only = self._current in ("claude", "deepseek")
+        self.model_label.setText("Key check model" if check_only else "Model ID")
+        self.model_id.setToolTip("Used only to check the key. Scans use the model picked on the scan page."
+                                 if check_only else "")
+        for w in (self.model_label, self.model_id):
+            w.setVisible(show or not check_only)
         show_auth = show and self._current == "deepseek"
         for w in (self.auth_label, self.auth_mode):
             w.setVisible(show_auth)
