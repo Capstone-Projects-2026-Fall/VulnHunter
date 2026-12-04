@@ -97,10 +97,13 @@ def test_sidebar_navigates_and_highlights_where_you_are(qapp, tmp_path):
     window.nav["Findings"].click()
     assert window.findings_page.view.currentIndex() == 0 and window.nav["Findings"].isChecked()
     window.nav["Scan runs"].click()
-    assert window.findings_page.tabs.currentIndex() == 1 and window.nav["Scan runs"].isChecked()
+    assert window.stack.currentIndex() == window.RUNS and window.nav["Scan runs"].isChecked()
     window.nav["Reports"].click()
     assert window.stack.currentIndex() == window.REPORTS and window.nav["Reports"].isChecked()
     repo = window.history[0].repo
+    assert window.repos_box.isHidden()
+    window.repos_toggle.click()  # the drop-down
+    assert not window.repos_box.isHidden() and window.repos_toggle.text().endswith("▾")
     window.repo_nav[repo].click()
     assert window.findings_page.repo_filter.currentText() == repo and window.repo_nav[repo].isChecked()
     assert not any(button.isChecked() for button in window.nav.values())
@@ -145,16 +148,15 @@ def test_the_theme_switches_everything_and_is_remembered(qapp, tmp_path):
         assert gui.THEME["name"] == "light"
         assert "#0A1424" not in window.styleSheet() and "#FFFFFF" in window.styleSheet()
         assert gui.QColor("#38BDF8").name().upper() == "#0C66E4"  # painted colors follow too
-        card = window.home_page.repo_cards.itemAt(0).widget()
-        initial = card.findChildren(gui.QLabel)[0]
-        assert "#0C66E4" in initial.styleSheet()  # a widget's own style follows
+        badge = window.home_page.rows_shown()[0].findChildren(gui.QLabel)[0]
+        assert "#FFECEB" in badge.styleSheet().upper()  # a widget's own style follows (High: light red)
         assert "#C9372C" in gui.STATUS_LEGENDS[-1].text()
         again = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
         assert gui.THEME["name"] == "light" and again.theme_button.toolTip() == "Switch to the dark theme"
         again.theme_button.click()
         assert gui.THEME["name"] == "dark" and "#0A1424" in again.styleSheet()
-        card = again.home_page.repo_cards.itemAt(0).widget()
-        assert "#38BDF8" in card.findChildren(gui.QLabel)[0].styleSheet().upper()  # and back again
+        badge = again.home_page.rows_shown()[0].findChildren(gui.QLabel)[0]
+        assert "#5E1F24" in badge.styleSheet().upper()  # and back again
     finally:
         gui.THEME["name"] = "dark"
 
@@ -226,3 +228,64 @@ def test_the_help_menu_has_getting_started_shortcuts_samples_and_about(qapp, tmp
     # (they open fine on a real one). Their content is checked instead.
     keys = dict(window.SHORTCUTS)
     assert "Ctrl + 0" in keys and "Ctrl + Left / Ctrl + Right" in keys
+
+
+def test_new_scan_is_on_the_home_page_and_in_the_sidebar_and_cards_have_no_letter_box(qapp, tmp_path):
+    window = MainWindow(settings=QSettings(str(tmp_path / "n2.ini"), QSettings.IniFormat))
+    for button in (window.home_page.new_scan_btn, window.side_new_scan):
+        window.show_home()
+        button.click()
+        assert window.stack.currentIndex() == window.SCAN
+    card = window.home_page.repo_cards.itemAt(0).widget()
+    assert card.objectName() == "repoCard"
+    assert card.findChildren(gui.QLabel)[0] is card.name  # the name comes first: no initial in a box
+
+
+def test_a_renamed_scan_run_and_finding_keep_their_names_after_a_restart(qapp, tmp_path):
+    ini = str(tmp_path / "r.ini")
+    window = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
+    runs = window.history_page
+    window.show_history()
+    repo = window.history[0].repo
+    item = runs.start_rename(0)
+    assert item.text() == repo
+    item.setText("Friday release check")
+    qapp.processEvents()
+    assert window.history[0].name == "Friday release check" and window.history[0].repo == repo
+
+    window.show_findings()
+    page = window.findings_page
+    original = page._shown[0][2].title
+    finding_id, finding_repo = page._shown[0][2].id, page._shown[0][1]
+    page.table.item(0, 2).setText("Shell injection in the downloader")
+    qapp.processEvents()
+    assert any(page.table.item(r, 2).text() == "Shell injection in the downloader" for r in range(page.table.rowCount()))
+
+    again = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
+    assert again.history[0].name == "Friday release check"
+    again.show_history()
+    assert "Friday release check" in [again.history_page.table.item(r, 0).text()
+                                      for r in range(again.history_page.table.rowCount())]
+    found = [f for r in again.history if r.repo == finding_repo for f in r.findings if f.id == finding_id]
+    assert found and all(f.title == "Shell injection in the downloader" for f in found)
+
+    again.rename_finding(finding_repo, finding_id, "")  # an empty title restores the scan's own
+    assert all(f.title == original for f in found)
+    again.rename_scan(0, "")
+    assert again.history[0].name == ""
+
+
+def test_a_finding_can_be_renamed_from_its_open_details(qapp, tmp_path):
+    window = MainWindow(settings=QSettings(str(tmp_path / "p.ini"), QSettings.IniFormat))
+    window.home_page.rows_shown()[1].click()
+    page = window.scan_page
+    finding_id = page.panel.finding.id
+    page.panel.rename_btn.click()
+    row = page._rows.index(page._expanded)
+    page.table.item(row, 2).setText("My own title")
+    qapp.processEvents()
+    qapp.processEvents()
+    shown = [page.table.item(r, 2).text() for r in range(page.table.rowCount()) if page.table.item(r, 2)]
+    assert "My own title" in shown
+    window.show_home()
+    assert f"{finding_id}  My own title" in [r.title.text() for r in window.home_page.rows_shown()]

@@ -243,7 +243,7 @@ def test_navigation_shortcuts_and_branching_history(qapp):
 
     back_event = QKeyEvent(QEvent.KeyPress, Qt.Key_Left, Qt.ControlModifier)
     QApplication.sendEvent(window.home_button, back_event)
-    assert window.stack.currentIndex() == window.FINDINGS
+    assert window.stack.currentIndex() == window.RUNS
 
     command_forward_event = QKeyEvent(
         QEvent.KeyPress, Qt.Key_Right, Qt.MetaModifier)
@@ -252,7 +252,7 @@ def test_navigation_shortcuts_and_branching_history(qapp):
 
     command_back_event = QKeyEvent(QEvent.KeyPress, Qt.Key_Left, Qt.MetaModifier)
     QApplication.sendEvent(window.home_button, command_back_event)
-    assert window.stack.currentIndex() == window.FINDINGS
+    assert window.stack.currentIndex() == window.RUNS
 
     forward_event = QKeyEvent(
         QEvent.KeyPress, Qt.Key_Right, Qt.ControlModifier)
@@ -439,7 +439,7 @@ def test_home_page_text_is_larger_than_the_base_font():
 def test_home_page_widgets_use_the_sized_object_names(qapp):
     home = gui.HomePage()
     assert home.objectName() == "homePage"
-    assert [label.text() for label in home.findChildren(gui.QLabel, "homeSection")] == ["Your repositories", "For you"]
+    assert [label.text() for label in home.findChildren(gui.QLabel, "homeSection")] == ["Welcome back, dev", "Your repositories", "For you"]
     assert [home.tabs.tabText(i) for i in range(home.tabs.count())] == list(home.TABS)
 
 
@@ -732,7 +732,7 @@ def test_header_has_sample_tag_status_pill_and_help_but_no_gear(qapp):
     assert window.status_pill.state() == "off"
     assert window.help_button.toolTip() == "Help"
     assert not hasattr(window, "gear_button")
-    assert window.stack.count() == 4  # home, findings (with scan runs), scan, reports; API settings are a popover
+    assert window.stack.count() == 5  # home, findings, scan, reports, scan runs; API settings are a popover
 
 
 def test_status_pill_pulses_only_while_not_connected(qapp):
@@ -917,7 +917,7 @@ def test_home_buttons_emit_their_signals(qapp):
 
 def test_history_page_is_titled_scan_history(qapp):
     page = HistoryPage()
-    assert "Scan History" in {label.text() for label in page.findChildren(gui.QLabel)}
+    assert page.title.text() == "Scan runs" and not page.title.isHidden()
 
 
 def test_history_filters_narrow_the_list_and_the_cards(qapp):
@@ -1014,12 +1014,11 @@ def test_only_the_scan_page_has_a_breadcrumb(qapp):
     window.home_button.click()  # the logo is the way home
     assert window.stack.currentIndex() == window.HOME
 
-    window.open_record(0)  # from the Scan runs tab
+    window.open_record(0)  # from Scan runs
     assert window.scan_page.breadcrumb.current.text() == window.history[0].repo
-    assert window.scan_page.breadcrumb.back_btn.text() == "← Findings"
+    assert window.scan_page.breadcrumb.back_btn.text() == "← Scan runs"
     window.scan_page.breadcrumb.back_btn.click()
-    assert window.stack.currentIndex() == window.FINDINGS
-    assert window.findings_page.tabs.currentIndex() == 1
+    assert window.stack.currentIndex() == window.RUNS
     window.new_scan()
     assert window.scan_page.breadcrumb.current.text() == "New scan"
 
@@ -1601,22 +1600,22 @@ def test_board_filters_and_chips_narrow_the_list(qapp):
     assert not hasattr(page, "reset_btn")
 
 
-def test_findings_page_has_two_tabs_and_holds_the_scan_runs(qapp):
+def test_findings_and_scan_runs_are_separate_pages(qapp):
     window = MainWindow(QSettings())
     page = window.findings_page
-    assert [page.tabs.tabText(i) for i in range(page.tabs.count())] == ["All findings", "Scan runs"]
-    assert page.pages.widget(1) is window.history_page
-    assert window.history_page.title.isHidden()
+    assert not hasattr(page, "tabs")  # no "All findings" tab: the page is all findings, across repositories
     window.show_history()
-    assert window.stack.currentIndex() == window.FINDINGS and page.tabs.currentIndex() == 1
+    assert window.stack.currentIndex() == window.RUNS and window.stack.currentWidget() is window.history_page
     window.show_findings()
-    assert page.tabs.currentIndex() == 0
+    assert window.stack.currentIndex() == window.FINDINGS
+    window.show_home()
     window.home_page.findings_requested.emit()
     assert window.stack.currentIndex() == window.FINDINGS
 
-    window.show_history()  # New scan sits beside the tabs and works from either one
-    page.new_scan_btn.click()
-    assert window.stack.currentIndex() == window.SCAN
+    for button in (page.new_scan_btn, window.history_page.new_scan_btn):  # New scan works from either page
+        window.show_history()
+        button.click()
+        assert window.stack.currentIndex() == window.SCAN
 
 
 def test_choosing_a_finding_opens_its_scan_with_the_details_open(qapp):
@@ -1629,7 +1628,7 @@ def test_choosing_a_finding_opens_its_scan_with_the_details_open(qapp):
     assert window.stack.currentIndex() == window.SCAN
     assert window.scan_page._expanded.id == "VULN-005" and window.scan_page.panel is not None
     window.scan_page.breadcrumb.back_btn.click()
-    assert window.stack.currentIndex() == window.FINDINGS and page.tabs.currentIndex() == 0
+    assert window.stack.currentIndex() == window.FINDINGS
 
 
 def test_a_dispute_shows_up_on_the_board(qapp):
@@ -1743,7 +1742,7 @@ def test_old_disputes_saved_under_a_full_url_still_apply(qapp, tmp_path):
 
 def test_the_scan_runs_toolbar_puts_search_first_then_filters(qapp):
     page = HistoryPage()
-    toolbar = page.layout().itemAt(0).layout()
+    toolbar = page.layout().itemAt(1).layout()
     order = [toolbar.itemAt(i).widget() for i in range(toolbar.count())]
     assert order == [page.search, page.repo_filter, page.model_filter]
     assert not hasattr(page, "reset_btn")

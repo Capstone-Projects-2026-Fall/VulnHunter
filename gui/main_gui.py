@@ -22,14 +22,14 @@ if str(ROOT) not in sys.path:
 
 from PyQt5.QtCore import QEvent, QPoint, QPointF, QRectF, QSettings, Qt, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import (
-    QBrush, QColor, QConicalGradient, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap,
+    QBrush, QColor, QConicalGradient, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
     QTextCursor, QTextFormat,
 )
 from PyQt5.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QGridLayout,
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
     QFileDialog, QMenu, QMessageBox, QPlainTextEdit, QToolTip, QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate,
-    QStyleOptionViewItem, QTabBar, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
+    QShortcut, QStyleOptionViewItem, QTabBar, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
     QSizePolicy,
 )
 
@@ -554,6 +554,8 @@ HOME_QSS = """
 #repoName      { font-size: 18px; font-weight: 700; color: #f1f6fd; }
 QFrame#homeCard { background: #0f1c31; border: 1px solid #1b2f4b; border-radius: 6px; }
 QFrame#homeCard[hover="true"] { border: 1px solid #2c4a73; background: #13253f; }
+QFrame#repoCard { background: #13233c; border: 1px solid #243b5c; border-radius: 8px; }
+QFrame#repoCard[hover="true"] { border: 1px solid #38bdf8; }
 QPushButton#homeRow {
     background: transparent; border: 0; border-bottom: 1px solid #15263f; border-radius: 0;
     text-align: left; padding: 0;
@@ -675,23 +677,16 @@ def clear_layout(layout):
             widget.deleteLater()
 
 
-REPO_TINTS = ("#38BDF8", "#A78BFA", "#4ADE80", "#F5C451", "#FB923C", "#F472B6")
-
-
 class RepoCard(ClickableCard):
-    """A repository, like a Jira space: a coloured initial, the name, and when it was last scanned."""
+    """A repository: an outlined box with its name and when it was last scanned."""
 
-    def __init__(self, repo, subtitle, tint):
+    def __init__(self, repo, subtitle):
         super().__init__()
-        self.setObjectName("homeCard")
+        self.setObjectName("repoCard")
         self.repo = repo
         self.setToolTip(f"Show the findings of {repo}")
         self.setMinimumWidth(240)
         self.setMaximumWidth(340)
-        initial = QLabel((repo.split("/")[-1][:1] or "?").upper())
-        initial.setFixedSize(40, 40)
-        initial.setAlignment(Qt.AlignCenter)
-        initial.setStyleSheet(f"background: {tint}; color: #05101F; border-radius: 6px; font-size: 20px; font-weight: 700;")
         self.name = QLabel(breakable(repo.split("/")[-1]))
         self.name.setObjectName("repoName")
         self.name.setWordWrap(True)
@@ -701,8 +696,6 @@ class RepoCard(ClickableCard):
         box = QVBoxLayout(self)
         box.setContentsMargins(20, 18, 20, 18)
         box.setSpacing(6)
-        box.addWidget(initial)
-        box.addSpacing(8)
         box.addWidget(self.name)
         box.addWidget(owner)
 
@@ -813,10 +806,23 @@ class HomePage(QWidget):
         self.empty.setWordWrap(True)
         self.empty.setMinimumHeight(120)
 
+        welcome = QLabel("Welcome back, dev")
+        welcome.setObjectName("homeSection")
+        self.new_scan_btn = QPushButton("+  New scan")
+        self.new_scan_btn.setObjectName("primary")
+        self.new_scan_btn.setCursor(Qt.PointingHandCursor)
+        self.new_scan_btn.setToolTip("Start a new scan of a repository.")
+        self.new_scan_btn.clicked.connect(self.new_scan_requested.emit)
+        top = QHBoxLayout()
+        top.addWidget(welcome)
+        top.addStretch()
+        top.addWidget(self.new_scan_btn)
+
         content = QWidget()
         layout = QVBoxLayout(content)
         layout.setContentsMargins(40, 28, 40, 32)
         layout.setSpacing(16)
+        layout.addLayout(top)
         layout.addWidget(self.getting_started)
         layout.addLayout(repos_head)
         layout.addLayout(self.repo_cards)
@@ -845,7 +851,7 @@ class HomePage(QWidget):
         for n, (repo, index) in enumerate(list(latest.items())[:self.REPO_CARDS]):
             scan = self._history[index]
             owner = repo.rpartition("/")[0]
-            card = RepoCard(repo, f"{owner + '  |  ' if owner else ''}Last scan {scan.date}", REPO_TINTS[n % len(REPO_TINTS)])
+            card = RepoCard(repo, f"{owner + '  |  ' if owner else ''}Last scan {scan.date}")
             card.clicked.connect(lambda r=repo: self.repo_requested.emit(r))
             self.repo_cards.addWidget(card, 1)
         if not latest:
@@ -904,7 +910,7 @@ class HomePage(QWidget):
         else:
             for index, scan in enumerate(self._history):
                 n = len(scan.findings)
-                row = HomeRow(scan.repo, f"{scan.model}  |  {scan.mode}  |  {scan.date}  |  "
+                row = HomeRow(scan.name or scan.repo, f"{scan.model}  |  {scan.mode}  |  {scan.date}  |  "
                                          f"{n} {'finding' if n == 1 else 'findings'}")
                 row.setToolTip("Open this scan")
                 row.clicked.connect(lambda _c=False, i=index: self.record_requested.emit(i))
@@ -1843,19 +1849,41 @@ ALL_MODELS = "All models"
 
 
 class HistoryPage(QWidget):
-    """The list of scan runs. Lives inside the Findings page as its second tab."""
+    """Scan runs: every scan, newest first. A page of its own, reached from the sidebar."""
     record_selected = pyqtSignal(int)
+    scan_renamed = pyqtSignal(int, str)  # index in the history, the new name ("" to go back to the repository name)
+    new_scan_requested = pyqtSignal()
+    import_requested = pyqtSignal()
+    import_zip_requested = pyqtSignal()
     scan_delete_requested = pyqtSignal(int)  # index in the history, after the user confirmed
-    HEADERS = ["Repository", "Model", "Mode", "Date", "Findings", "Tokens", "Duration", ""]
-    TRASH_COLUMN = 7
+    HEADERS = ["Name", "Model", "Mode", "Date", "Findings", "Tokens", "Duration", "", ""]
+    RENAME_COLUMN = 7
+    TRASH_COLUMN = 8
 
     COLUMN_FIT = {1: (180, 130), 2: (140, 100), 3: (170, 130), 4: (145, 100), 5: (130, 90), 6: (145, 100),
-                  7: (56, 56)}
+                  7: (56, 56), 8: (56, 56)}
 
     def __init__(self):
         super().__init__()
-        self.title = QLabel("Scan History", self)  # the Findings page title covers it; kept for the window title
-        self.title.hide()
+        self.title = QLabel("Scan runs")
+        self.title.setObjectName("statsTitle")
+        self.new_scan_btn = QPushButton("New Scan")
+        self.new_scan_btn.setObjectName("primary")
+        self.new_scan_btn.clicked.connect(self.new_scan_requested)
+        self.import_btn = QPushButton("Import Results")
+        self.import_btn.setToolTip("Open the results folder of a VulnHunt scan (the folder with its README.md).")
+        self.import_btn.clicked.connect(self.import_requested)
+        self.import_zip_btn = QPushButton("Import zip")
+        self.import_zip_btn.setToolTip("Open a .zip of a VulnHunt results folder.")
+        self.import_zip_btn.clicked.connect(self.import_zip_requested)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(10)
+        title_row.addWidget(self.title)
+        title_row.addStretch()
+        title_row.addWidget(self.import_zip_btn)
+        title_row.addWidget(self.import_btn)
+        title_row.addWidget(self.new_scan_btn)
+        self._filling = False  # True while rows are being built, so that is not taken for typing a new name
 
         self.repo_filter = QComboBox()
         self.repo_filter.addItem(ALL_REPOS)
@@ -1877,7 +1905,7 @@ class HistoryPage(QWidget):
         self.summary = QLabel()
         self.summary.setObjectName("muted")
 
-        self.table = make_table(self.HEADERS, sortable=range(self.TRASH_COLUMN))
+        self.table = make_table(self.HEADERS, sortable=range(self.RENAME_COLUMN))
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.table.setColumnWidth(1, 180)
         self.table.setColumnWidth(2, 140)
@@ -1885,7 +1913,10 @@ class HistoryPage(QWidget):
         self.table.setColumnWidth(4, 145)
         self.table.setColumnWidth(5, 130)
         self.table.setColumnWidth(6, 145)
+        self.table.setColumnWidth(self.RENAME_COLUMN, 56)
         self.table.setColumnWidth(self.TRASH_COLUMN, 56)
+        self.table.itemChanged.connect(self._name_typed)
+        QShortcut(QKeySequence(Qt.Key_F2), self.table, self.rename_selected, context=Qt.WidgetShortcut)
         self._records = []
         self._sort_column = None
         self._sort_order = Qt.AscendingOrder
@@ -1898,8 +1929,9 @@ class HistoryPage(QWidget):
         self.table.cellClicked.connect(self._select_record)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(12)
+        layout.addLayout(title_row)
         layout.addLayout(toolbar)
         layout.addWidget(self.summary)
         layout.addWidget(self.table, 1)
@@ -1934,7 +1966,7 @@ class HistoryPage(QWidget):
                 continue
             if model != ALL_MODELS and rec.model != model:
                 continue
-            if text and text not in " ".join((rec.repo, rec.model, rec.mode, rec.date)).casefold():
+            if text and text not in " ".join((rec.name, rec.repo, rec.model, rec.mode, rec.date)).casefold():
                 continue
             visible.append((index, rec))
         return visible
@@ -1952,16 +1984,24 @@ class HistoryPage(QWidget):
                 reverse=self._sort_order == Qt.DescendingOrder,
             )
 
-        self.table.setRowCount(0)  # drops the old trash buttons before new rows are built
+        self._filling = True
+        self.table.setRowCount(0)  # drops the old buttons before new rows are built
         self.table.setRowCount(len(indexed_records))
         for row, (record_index, rec) in enumerate(indexed_records):
-            values = [rec.repo, rec.model, rec.mode, rec.date, str(len(rec.findings)),
+            values = [rec.name or rec.repo, rec.model, rec.mode, rec.date, str(len(rec.findings)),
                       rec.tokens, rec.duration]
             for col, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 if col == 0:
                     item.setData(Qt.UserRole, record_index)
+                    item.setToolTip(rec.repo)
                 self.table.setItem(row, col, item)
+            pencil = QPushButton("✎")
+            pencil.setObjectName("trash")
+            pencil.setCursor(Qt.PointingHandCursor)
+            pencil.setToolTip("Rename this scan (or press F2)")
+            pencil.clicked.connect(lambda _checked=False, i=record_index: self.start_rename(i))
+            self.table.setCellWidget(row, self.RENAME_COLUMN, pencil)
             trash = QPushButton()
             trash.setObjectName("trash")
             trash.setIcon(trash_icon())
@@ -1973,9 +2013,32 @@ class HistoryPage(QWidget):
         if self._sort_column is not None:
             self.table.horizontalHeader().setSortIndicator(
                 self._sort_column, self._sort_order)
+        self._filling = False
+
+    def start_rename(self, record_index):
+        """Type a new name straight into the row, as in a file explorer. Enter saves, Esc cancels."""
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item.data(Qt.UserRole) == record_index:
+                self.table.selectRow(row)
+                self.table.editItem(item)
+                return item
+        return None
+
+    def rename_selected(self):
+        item = self.table.item(self.table.currentRow(), 0)
+        if item is not None:
+            self.table.editItem(item)
+
+    def _name_typed(self, item):
+        if self._filling or item.column() != 0:
+            return
+        index = item.data(Qt.UserRole)
+        if index is not None and 0 <= index < len(self._records):
+            self.scan_renamed.emit(index, item.text().strip())
 
     def _toggle_sort(self, column):
-        if column >= self.TRASH_COLUMN:
+        if column >= self.RENAME_COLUMN:
             return
         if self._sort_column != column:
             order = Qt.AscendingOrder
@@ -2010,7 +2073,7 @@ class HistoryPage(QWidget):
             self.scan_delete_requested.emit(record_index)
 
     def _select_record(self, row, column):
-        if column == self.TRASH_COLUMN:
+        if column >= self.RENAME_COLUMN:
             return
         item = self.table.item(row, 0)
         if item is not None:
@@ -2027,7 +2090,7 @@ class HistoryPage(QWidget):
 
     @staticmethod
     def _sort_key(record, column):
-        values = [record.repo, record.model, record.mode, record.date,
+        values = [record.name or record.repo, record.model, record.mode, record.date,
                   len(record.findings), record.tokens, record.duration]
         value = values[column]
         if column == 3:
@@ -2164,34 +2227,29 @@ class BoardView(QWidget):
 
 
 class FindingsPage(QWidget):
-    """Findings: a board of every finding (latest scan of each repo) and the list of scan runs, as two tabs."""
+    """Findings: every finding across repositories (the latest scan of each), as a list or a board."""
     new_scan_requested = pyqtSignal()
     import_requested = pyqtSignal()
     import_zip_requested = pyqtSignal()
     finding_selected = pyqtSignal(int, str)  # index of the scan in the history, finding id
+    finding_renamed = pyqtSignal(str, str, str)  # repository, finding id, new title ("" to go back)
     ALL_SEVERITIES = "All severities"
-    TABS = ("All findings", "Scan runs")
     COLUMNS = ("ID", "Severity", "Finding", "Repository", "Location", "Status")
     SORT_FIELDS = ("id", "severity", "title", "repo", "location", "status")
 
     COLUMN_FIT = {0: (130, 100), 1: (130, 104), 3: (250, 150), 4: (290, 170), 5: (140, 104)}
 
-    def __init__(self, history_page):
+    def __init__(self):
         super().__init__()
+        self._filling = False
         self._entries = []  # (history index, repo, finding)
         self._shown = []
         self._status = None  # a status group, or None for all
         self._sort_field = None
         self._sort_order = Qt.AscendingOrder
-        self.history_page = history_page
 
         title = QLabel("Findings")
         title.setObjectName("statsTitle")
-        self.tabs = QTabBar()
-        self.tabs.setDrawBase(False)
-        self.tabs.setExpanding(False)
-        for name in self.TABS:
-            self.tabs.addTab(name)
         self.new_scan_btn = QPushButton("New Scan")
         self.new_scan_btn.setObjectName("primary")
         self.new_scan_btn.clicked.connect(self.new_scan_requested)
@@ -2201,27 +2259,19 @@ class FindingsPage(QWidget):
         self.import_zip_btn = QPushButton("Import zip")
         self.import_zip_btn.setToolTip("Open a .zip of a VulnHunt results folder.")
         self.import_zip_btn.clicked.connect(self.import_zip_requested)
-        tab_row = QHBoxLayout()
-        tab_row.setSpacing(10)
-        tab_row.addWidget(self.tabs)
-        tab_row.addStretch()
-        tab_row.addWidget(self.import_zip_btn)
-        tab_row.addWidget(self.import_btn)
-        tab_row.addWidget(self.new_scan_btn)
-        self.pages = QStackedWidget()
-        self.pages.addWidget(self._build_board())
-        self.pages.addWidget(self.history_page)
-        self.tabs.currentChanged.connect(self.pages.setCurrentIndex)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(10)
+        title_row.addWidget(title)
+        title_row.addStretch()
+        title_row.addWidget(self.import_zip_btn)
+        title_row.addWidget(self.import_btn)
+        title_row.addWidget(self.new_scan_btn)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(10)
-        layout.addWidget(title)
-        layout.addLayout(tab_row)
-        layout.addWidget(self.pages, 1)
-
-    def show_tab(self, index):
-        self.tabs.setCurrentIndex(index)
+        layout.addLayout(title_row)
+        layout.addWidget(self._build_board(), 1)
 
     def _build_board(self):
         page = QWidget()
@@ -2284,6 +2334,11 @@ class FindingsPage(QWidget):
         header.setContextMenuPolicy(Qt.CustomContextMenu)
         header.customContextMenuRequested.connect(self._clear_sort)
         self.table.cellClicked.connect(self._choose)
+        self.table.itemChanged.connect(self._title_typed)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._row_menu)
+        QShortcut(QKeySequence(Qt.Key_F2), self.table, lambda: self.start_rename(self.table.currentRow()),
+                  context=Qt.WidgetShortcut)
         self.board = BoardView()
         self.board.card_clicked.connect(self.finding_selected)
         self.view = QStackedWidget()
@@ -2377,6 +2432,7 @@ class FindingsPage(QWidget):
                    reverse=self._sort_field is not None and self._sort_order == Qt.DescendingOrder)
         self._shown = shown
         self.board.set_entries(shown if board else [])
+        self._filling = True
         self.empty.setText("No findings match these filters." if self._entries else
                            "No findings yet. Start a scan or import results to see them here.")
 
@@ -2389,8 +2445,29 @@ class FindingsPage(QWidget):
                     item.setBackground(QColor(colours[0]))
                     item.setForeground(QColor(colours[1]))
                 self.table.setItem(row, col, item)
+        self._filling = False
         self.table.resizeRowsToContents()
         self.empty.setVisible(not shown)
+
+    def start_rename(self, row):
+        """Type a new title straight into the row. Enter saves, Esc cancels, an empty title restores the original."""
+        if 0 <= row < len(self._shown):
+            self.table.selectRow(row)
+            self.table.editItem(self.table.item(row, 2))
+
+    def _row_menu(self, position):
+        row = self.table.rowAt(position.y())
+        if row < 0:
+            return
+        menu = QMenu(self)
+        menu.addAction("Rename (F2)", lambda: self.start_rename(row))
+        menu.popup(self.table.viewport().mapToGlobal(position))
+
+    def _title_typed(self, item):
+        if self._filling or item.column() != 2 or not 0 <= item.row() < len(self._shown):
+            return
+        _index, repo, finding = self._shown[item.row()]
+        self.finding_renamed.emit(repo, finding.id, item.text().strip())
 
     def _choose(self, row, _column):
         if 0 <= row < len(self._shown):
@@ -2543,12 +2620,56 @@ def save_status(settings, repo, finding):
     settings.sync()
 
 
+NAMES_KEY = "names/custom"
+
+
+def load_names(settings):
+    """{'findings': {'repo|id': title}, 'scans': {scan key: name}}: the names a person typed."""
+    try:
+        data = json.loads(settings.value(NAMES_KEY, "{}", type=str) or "{}")
+    except (TypeError, ValueError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    return {kind: {k: v for k, v in (data.get(kind) or {}).items() if isinstance(v, str)}
+            for kind in ("findings", "scans")}
+
+
+def save_name(settings, kind, key, name):
+    names = load_names(settings)
+    if name:
+        names[kind][key] = name
+    else:
+        names[kind].pop(key, None)
+    settings.setValue(NAMES_KEY, json.dumps(names))
+    settings.sync()
+
+
+def scan_key(record):
+    """What identifies a scan between launches: its results folder, or else what it was and when."""
+    return record.source or "|".join((record.repo, record.date, record.model, record.mode))
+
+
+def set_title(finding, title):
+    """Use a custom title, or go back to the scan's own title when `title` is empty."""
+    original = finding.original_title or finding.title
+    finding.title = title or original
+    finding.original_title = original if finding.title != original else ""
+
+
+def apply_scan_name(settings, record):
+    record.name = load_names(settings)["scans"].get(scan_key(record), "")
+    return record
+
+
 def apply_disputes(settings, repo, findings):
     """Bring back the decisions made in earlier sessions (same repo and id): disputes, accepted fixes, verifications."""
     disputes = load_disputes(settings)
     statuses = load_statuses(settings)
+    titles = load_names(settings)["findings"]
     for finding in findings:
         key = f"{repo_name(repo)}|{finding.id}"
+        if key in titles:
+            set_title(finding, titles[key])
         saved = disputes.get(key)
         if isinstance(saved, dict):
             apply_decision(finding, "Disputed", str(saved.get("reason", "")), str(saved.get("note", "")))
@@ -2941,6 +3062,7 @@ class FindingPanel(QFrame):
     Accept fix, Dispute and Verify are mocked: they change sample data only and never touch a repository.
     """
     changed = pyqtSignal()  # the finding's status or decision changed
+    rename_requested = pyqtSignal()
     resized = pyqtSignal()  # the panel's height changed (a form opened, a note appeared)
     FIX_ACCEPTED_NOTE = ("Fix accepted (sample). A real run would write tests and open a pull request. "
                          "Nothing was changed.")
@@ -3057,6 +3179,13 @@ class FindingPanel(QFrame):
         box.setSpacing(2)
         top = QHBoxLayout()
         top.addWidget(self.heading)
+        self.rename_btn = QPushButton("Rename")
+        self.rename_btn.setObjectName("link")
+        self.rename_btn.setCursor(Qt.PointingHandCursor)
+        self.rename_btn.setToolTip("Give this finding your own title.")
+        self.rename_btn.clicked.connect(self.rename_requested)
+        top.addSpacing(12)
+        top.addWidget(self.rename_btn)
         top.addStretch()
         top.addWidget(self.cwe_link)
         box.addLayout(top)
@@ -3434,6 +3563,7 @@ class ScanPage(QWidget):
     repo_chart_requested = pyqtSignal(str)  # the small burndown was clicked: show the big one for this repo
     back_requested = pyqtSignal()
     finding_changed = pyqtSignal(str, object)  # repo, finding: a decision or status changed
+    finding_renamed = pyqtSignal(str, str, str)  # repo, finding id, new title
     agents_requested = pyqtSignal(str)  # run id: show this scan's agent activity
     api_key_needed = pyqtSignal()  # a live scan needs a key: open the API settings
     live_state_changed = pyqtSignal(bool)  # a live scan started (True) or ended (False)
@@ -3523,6 +3653,8 @@ class ScanPage(QWidget):
         self.table.setColumnWidth(4, 140)
         self.table.setItemDelegate(SeverityRowDelegate(self.table))
         self.table.cellClicked.connect(self._on_row_clicked)
+        self.table.itemChanged.connect(self._title_typed)
+        self._filling = False
         header = self.table.horizontalHeader()
         header.setSectionsClickable(True)
         header.sectionClicked.connect(self._toggle_sort)
@@ -3722,6 +3854,7 @@ class ScanPage(QWidget):
         self.panel = FindingPanel(finding)
         self._show_history()
         self.panel.changed.connect(self._panel_changed)
+        self.panel.rename_requested.connect(self.rename_open_finding)
         self.panel.resized.connect(self._panel_resized)
         row = index + 1
         self.table.insertRow(row)
@@ -3786,7 +3919,9 @@ class ScanPage(QWidget):
         if finding is None:
             return
         index = self._rows.index(finding)
+        self._filling = True
         self.table.item(index, 4).setText(finding.status)
+        self._filling = False
         self.finding_changed.emit(self._scan_repo, finding)
         self._show_history()  # the window has logged the decision by now
         self._size_detail()
@@ -4086,7 +4221,20 @@ class ScanPage(QWidget):
         rows = sorted(self._findings, key=lambda f: finding_sort_key(f, self._sort_field))
         return rows[::-1] if self._sort_order == Qt.DescendingOrder else rows
 
+    def rename_open_finding(self):
+        """Type a new title into the open finding's row."""
+        if self._expanded in self._rows:
+            self.table.editItem(self.table.item(self._rows.index(self._expanded), 2))
+
+    def _title_typed(self, item):
+        if self._filling or item.column() != 2:
+            return
+        finding = self._finding_at(item.row())
+        if finding is not None and item.text().strip() != finding.title:
+            self.finding_renamed.emit(self._scan_repo, finding.id, item.text().strip())
+
     def _render_rows(self):
+        self._filling = True
         self._rows = self._sorted_findings()
         self.table.setRowCount(len(self._rows))
         for row, f in enumerate(self._rows):
@@ -4098,6 +4246,7 @@ class ScanPage(QWidget):
                     item.setForeground(QColor(colours[1]))
                 self.table.setItem(row, col, item)
         self.table.resizeRowsToContents()
+        self._filling = False
 
     def retheme(self):
         """Draw the findings again in the current theme's colors, keeping the open details."""
@@ -4135,7 +4284,7 @@ class ScanPage(QWidget):
 
 
 class MainWindow(QMainWindow):
-    HOME, FINDINGS, SCAN, REPORTS = 0, 1, 2, 3
+    HOME, FINDINGS, SCAN, REPORTS, RUNS = 0, 1, 2, 3, 4
     MIN_ZOOM = 0.7
     MAX_ZOOM = 2.0
     DEFAULT_ZOOM = 1.0
@@ -4166,6 +4315,7 @@ class MainWindow(QMainWindow):
                 pass  # the folder was moved or deleted
         for record in self.history:
             apply_disputes(self.app_settings, record.repo, record.findings)
+            apply_scan_name(self.app_settings, record)
         self.activity = activity.load_events(self.app_settings)
         self.agent_runs = []
         for folder in reversed(load_log_folders(self.app_settings)):  # agent logs from earlier sessions
@@ -4179,17 +4329,18 @@ class MainWindow(QMainWindow):
         self.history_page = HistoryPage()
         self.scan_page = ScanPage(SAMPLE_FINDINGS, SAMPLE_OUTPUT)
         self.reports_page = ReportsPage()
-        self.findings_page = FindingsPage(self.history_page)
+        self.findings_page = FindingsPage()
         self.stack = QStackedWidget()
         self.stack.addWidget(self.home_page)
-        self.stack.addWidget(self.findings_page)  # holds the scan runs list as its second tab
+        self.stack.addWidget(self.findings_page)
         self.stack.addWidget(self.scan_page)
         self.stack.addWidget(self.reports_page)
+        self.stack.addWidget(self.history_page)  # Scan runs
         self._page_history = [self.HOME]
         self._page_history_position = 0
         self.home_page.reports_requested.connect(self.show_reports)
         self.home_page.findings_requested.connect(self.show_findings)
-        self._scan_origin = 1  # the Findings tab the scan page leads back to: 0 findings, 1 scan runs
+        self._scan_origin = self.RUNS  # the page the scan page leads back to
 
         # API settings live in a popup opened from the gear icon, not on a page of their own.
         self.connector_page = ApiConnectorPage()
@@ -4270,6 +4421,12 @@ class MainWindow(QMainWindow):
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(12, 16, 12, 16)
         side.setSpacing(2)
+        self.side_new_scan = QPushButton("+  New scan")
+        self.side_new_scan.setObjectName("primary")
+        self.side_new_scan.setCursor(Qt.PointingHandCursor)
+        self.side_new_scan.clicked.connect(self.new_scan)
+        side.addWidget(self.side_new_scan)
+        side.addSpacing(10)
         for name, action in (("For you", self.show_home), ("Findings", self.show_findings_list),
                              ("Board", self.show_board), ("Scan runs", self.show_history),
                              ("Reports", self.show_reports)):
@@ -4280,12 +4437,18 @@ class MainWindow(QMainWindow):
             button.clicked.connect(lambda _c=False, a=action: a())
             side.addWidget(button)
             self.nav[name] = button
-        repos_label = QLabel("Repositories")
-        repos_label.setObjectName("navSection")
-        side.addWidget(repos_label)
-        self.nav_repos = QVBoxLayout()
+        self.repos_toggle = QPushButton("Repositories  ▸")
+        self.repos_toggle.setObjectName("navItem")
+        self.repos_toggle.setCursor(Qt.PointingHandCursor)
+        self.repos_toggle.setToolTip("Show or hide your repositories")
+        self.repos_toggle.clicked.connect(lambda: self.show_repo_list(self.repos_box.isHidden()))
+        side.addWidget(self.repos_toggle)
+        self.repos_box = QWidget()
+        self.nav_repos = QVBoxLayout(self.repos_box)
+        self.nav_repos.setContentsMargins(0, 0, 0, 0)
         self.nav_repos.setSpacing(2)
-        side.addLayout(self.nav_repos)
+        self.repos_box.hide()
+        side.addWidget(self.repos_box)
         self.nav_import = QPushButton("+  Import results")
         self.nav_import.setObjectName("homeLink")
         self.nav_import.setStyleSheet("padding: 8px 12px; text-align: left; background: transparent; border: 0; "
@@ -4317,7 +4480,12 @@ class MainWindow(QMainWindow):
         self.home_page.finding_requested.connect(self.open_finding)
         self.home_page.record_requested.connect(self.open_record)
         self.home_page.samples_requested.connect(lambda: self.set_samples(True))
-        self.findings_page.tabs.currentChanged.connect(lambda _i: self._sync_nav())
+        self.history_page.new_scan_requested.connect(self.new_scan)
+        self.history_page.import_requested.connect(self.import_results)
+        self.history_page.import_zip_requested.connect(self.import_results_zip)
+        self.history_page.scan_renamed.connect(self.rename_scan)
+        self.findings_page.finding_renamed.connect(self.rename_finding)
+        self.scan_page.finding_renamed.connect(self.rename_finding)
         for button in self.findings_page.view_buttons.values():
             button.clicked.connect(lambda _c=False: self._sync_nav())
         self.history_page.scan_delete_requested.connect(self.delete_scan)
@@ -4360,7 +4528,6 @@ class MainWindow(QMainWindow):
         self._navigate_to(self.REPORTS)
 
     def show_findings(self):
-        self.findings_page.show_tab(0)
         self._navigate_to(self.FINDINGS)
         self._sync_nav()
 
@@ -4388,6 +4555,44 @@ class MainWindow(QMainWindow):
         self.show_findings()
         self._sync_nav(repo)
 
+    def show_repo_list(self, show):
+        self.repos_box.setVisible(show)
+        self.repos_toggle.setText("Repositories  ▾" if show else "Repositories  ▸")
+
+    def rename_scan(self, index, name):
+        """Give a scan run your own name. An empty name goes back to the repository name."""
+        if not 0 <= index < len(self.history):
+            return
+        record = self.history[index]
+        record.name = "" if name == record.repo else name
+        save_name(self.app_settings, "scans", scan_key(record), record.name)
+        QTimer.singleShot(0, self._after_rename)  # after the editor has closed
+
+    def rename_finding(self, repo, finding_id, title):
+        """Give a finding your own title, in every scan of that repository."""
+        found = False
+        for record in self.history:
+            if record.repo == repo:
+                for finding in record.findings:
+                    if finding.id == finding_id:
+                        set_title(finding, title)
+                        custom = finding.title if finding.original_title else ""
+                        found = True
+        for finding in self.scan_page._findings:
+            if self.scan_page._scan_repo == repo and finding.id == finding_id:
+                set_title(finding, title)
+                custom = finding.title if finding.original_title else ""
+                found = True
+        if found:
+            save_name(self.app_settings, "findings", f"{repo_name(repo)}|{finding_id}", custom)
+            QTimer.singleShot(0, self._after_rename)
+
+    def _after_rename(self):
+        self.history_page.refresh(self.history)
+        self.findings_page.refresh(self.history)
+        self.home_page.set_data(self.history, self.activity)
+        self.scan_page.retheme()  # redraws the open scan's rows with the new titles
+
     def _refresh_nav_repos(self):
         clear_layout(self.nav_repos)
         self.repo_nav = {}
@@ -4405,19 +4610,13 @@ class MainWindow(QMainWindow):
         """Highlight where you are in the sidebar."""
         index = self.stack.currentIndex()
         page = self.findings_page
-        current = None
-        if index == self.HOME:
-            current = "For you"
-        elif index == self.REPORTS:
-            current = "Reports"
-        elif index == self.FINDINGS:
-            if page.tabs.currentIndex() == 1:
-                current = "Scan runs"
-            else:
-                current = "Board" if page.view.currentIndex() == 1 else "Findings"
-        if repo is None and index == self.FINDINGS and page.tabs.currentIndex() == 0 \
-                and page.repo_filter.currentText() != ALL_REPOS:
-            repo = page.repo_filter.currentText()
+        current = {self.HOME: "For you", self.REPORTS: "Reports", self.RUNS: "Scan runs"}.get(index)
+        if index == self.FINDINGS:
+            current = "Board" if page.view.currentIndex() == 1 else "Findings"
+            if repo is None and page.repo_filter.currentText() != ALL_REPOS:
+                repo = page.repo_filter.currentText()
+        if repo is not None:
+            self.show_repo_list(True)
         for name, button in self.nav.items():
             button.setChecked(name == current and repo is None)
         for name, button in self.repo_nav.items():
@@ -4433,12 +4632,15 @@ class MainWindow(QMainWindow):
         elif index == self.REPORTS:  # and in the numbers
             self.reports_page.set_history(self.history)
 
-    def _set_scan_origin(self, tab):
-        self._scan_origin = tab
+    def _set_scan_origin(self, page):
+        self._scan_origin = page
+        self.scan_page.breadcrumb.back_btn.setText("← Scan runs" if page == self.RUNS else "← Findings")
 
     def _leave_scan(self):
-        self.findings_page.show_tab(self._scan_origin)
-        self._navigate_to(self.FINDINGS)
+        if self._scan_origin == self.RUNS:
+            self.show_history()
+        else:
+            self.show_findings()
 
     def log_event(self, event):
         """Add one event to the activity history, keep it for next time, and refresh Reports."""
@@ -4549,6 +4751,7 @@ class MainWindow(QMainWindow):
             self.sample_records = sample_copies()
             for record in self.sample_records:
                 apply_disputes(self.app_settings, record.repo, record.findings)
+                apply_scan_name(self.app_settings, record)
             self.history.extend(self.sample_records)  # older than anything the user scanned
         elif not show and self.sample_records:
             samples = {id(r) for r in self.sample_records}
@@ -4577,24 +4780,23 @@ class MainWindow(QMainWindow):
         set_reminder_hidden(self.app_settings, True)
 
     def show_history(self):
-        self.findings_page.show_tab(1)
-        self._navigate_to(self.FINDINGS)
+        self._navigate_to(self.RUNS)
         self._sync_nav()
 
     def new_scan(self):
-        self._set_scan_origin(1)
+        self._set_scan_origin(self.RUNS)
         self.scan_page.reset()
         self._navigate_to(self.SCAN)
 
     def open_record(self, row):
-        self._set_scan_origin(1)
+        self._set_scan_origin(self.RUNS)
         self.scan_page.show_record(self.history[row])
         self._navigate_to(self.SCAN)
 
     def open_finding(self, row, finding_id):
         """Open the scan holding a finding chosen on the findings board, with its panel open."""
         self.scan_page.show_record(self.history[row])
-        self._set_scan_origin(0)
+        self._set_scan_origin(self.FINDINGS)
         self._navigate_to(self.SCAN)
         self.scan_page.select_finding(finding_id)
 
@@ -4637,6 +4839,7 @@ class MainWindow(QMainWindow):
         self.app_settings.setValue(IMPORT_DIR_KEY, str(Path(folder).parent))
         self.history = [r for r in self.history if r.source != record.source]  # importing again refreshes it
         apply_disputes(self.app_settings, record.repo, record.findings)
+        apply_scan_name(self.app_settings, record)
         self.history.insert(0, record)
         folders = [record.source] + [p for p in load_import_folders(self.app_settings) if p != record.source]
         save_import_folders(self.app_settings, folders)
@@ -4742,6 +4945,7 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def add_record(self, record):
+        apply_scan_name(self.app_settings, record)
         self.history.insert(0, record)
         self.history_page.refresh(self.history)
         self.reports_page.set_history(self.history)  # a new scan, possibly of a new repo, changes every number

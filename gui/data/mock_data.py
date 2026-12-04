@@ -38,6 +38,7 @@ class Finding:
     @property
     def issue_url(self):
         return f"{ISSUES_URL}/{self.issue}" if self.issue else ""
+    original_title: str = ""  # the scan's own title, kept while a custom one is shown
 
 
 @dataclass
@@ -54,6 +55,7 @@ class ScanRecord:
     run_id: str = ""  # the results folder name, which the agent logs of the same run also carry
     logs: str = ""  # the agent logs folder linked to this scan, if any
     cost_usd: float = None  # what the scan cost, as the Claude Code CLI reported it; None if not reported
+    name: str = ""  # a name the person typed for this scan run
 
 
 # Model menu label -> model ID shown in the scan log. Matches vulnhunt.sh, where
