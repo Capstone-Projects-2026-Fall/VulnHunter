@@ -12,6 +12,7 @@ size limit, and a linked PoC file is only recorded when it resolves inside the r
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
+from urllib.parse import quote
 from pathlib import Path
 
 from gui.data.mock_data import MODEL_IDS, SEVERITY_ORDER, Finding, ScanRecord, repo_name
@@ -247,8 +248,31 @@ def _model_label(model_id):
     return model_id or "unknown"
 
 
+GITHUB_REPO = re.compile(r"github\.com[/:]([A-Za-z0-9][\w.-]*)/([A-Za-z0-9_.-]+?)(?:\.git)?(?=$|[/\s\])>`])")
+LOCATION = re.compile(r"^`?([^:`\s]+):(\d+)(?:\s*-\s*(\d+))?")
+
+
+def github_link(repository, branch, location):
+    """The GitHub address of the flagged file and line, or "" unless the report names a GitHub repository and the
+    location is a plain relative path with a line number. The commit is used when the report gives one."""
+    repo = GITHUB_REPO.search(str(repository or ""))
+    place = LOCATION.match(str(location or "").strip())
+    if not repo or not place:
+        return ""
+    path = place.group(1).replace("\\", "/")
+    if path.startswith("/") or ".." in path.split("/"):
+        return ""
+    commit = re.search(r"\b[0-9a-f]{7,40}\b", str(branch or ""))
+    name = re.match(r"\s*([\w./-]+)", str(branch or ""))
+    ref = commit.group(0) if commit else name.group(1) if name else "HEAD"
+    lines = f"#L{place.group(2)}" + (f"-L{place.group(3)}" if place.group(3) else "")
+    return f"https://github.com/{repo.group(1)}/{repo.group(2)}/blob/{quote(ref)}/{quote(path)}{lines}"
+
+
 def record_from_results(parsed):
     """A ScanRecord for the scan history. Tokens and duration stay n/a: the README does not carry them."""
+    for finding in parsed.findings:
+        finding.github_url = github_link(parsed.repo, parsed.branch, finding.location)
     summary = ", ".join(f"{n} {tier}" for tier, n in parsed.summary.items() if n) or "no findings"
     log = [f"Imported from {parsed.folder}",
            f"Run ID: {parsed.run_id}",

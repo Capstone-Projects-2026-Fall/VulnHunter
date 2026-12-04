@@ -223,7 +223,7 @@ def test_home_navigation(qapp):
     window.go_back()
     assert window.stack.currentIndex() == window.HOME
 
-    window.home_page.findings_requested.emit()
+    window.nav["Findings"].click()
     assert window.stack.currentIndex() == window.FINDINGS
     window.show_reports()
     assert window.stack.currentIndex() == window.REPORTS
@@ -439,8 +439,8 @@ def test_home_page_text_is_larger_than_the_base_font():
 def test_home_page_widgets_use_the_sized_object_names(qapp):
     home = gui.HomePage()
     assert home.objectName() == "homePage"
-    assert [label.text() for label in home.findChildren(gui.QLabel, "homeSection")] == ["Welcome back, dev", "Your repositories", "For you"]
-    assert [home.tabs.tabText(i) for i in range(home.tabs.count())] == list(home.TABS)
+    assert [label.text() for label in home.findChildren(gui.QLabel, "homeSection")] == ["Your repositories", "Recent"]
+    assert home.welcome.text() == "Welcome back, dev"
 
 
 # Findings open under their row; Accept fix, Dispute and Verify (all mocked)
@@ -905,19 +905,17 @@ def test_home_page_has_no_api_card_or_dashboard(qapp):
 def test_home_buttons_emit_their_signals(qapp):
     home = gui.HomePage()
     got = []
-    home.scans_requested.connect(lambda: got.append("scans"))
     home.repo_requested.connect(got.append)
     home.set_data([gui.ScanRecord("org/api", "Claude Opus", "Live", "Nov 30, 2026", [], [])], [])
-    home.all_scans_link.click()
     home.repo_cards.itemAt(0).widget().clicked.emit()
-    assert got == ["scans", "org/api"]
+    assert got == ["org/api"]
 
 
 # Scan History
 
 def test_history_page_is_titled_scan_history(qapp):
     page = HistoryPage()
-    assert page.title.text() == "Scan runs" and not page.title.isHidden()
+    assert page.title.text() == "Scan history" and not page.title.isHidden()
 
 
 def test_history_filters_narrow_the_list_and_the_cards(qapp):
@@ -1016,7 +1014,7 @@ def test_only_the_scan_page_has_a_breadcrumb(qapp):
 
     window.open_record(0)  # from Scan runs
     assert window.scan_page.breadcrumb.current.text() == window.history[0].repo
-    assert window.scan_page.breadcrumb.back_btn.text() == "← Scan runs"
+    assert window.scan_page.breadcrumb.back_btn.text() == "← Scan history"
     window.scan_page.breadcrumb.back_btn.click()
     assert window.stack.currentIndex() == window.RUNS
     window.new_scan()
@@ -1617,7 +1615,7 @@ def test_findings_and_scan_runs_are_separate_pages(qapp):
     window.show_findings()
     assert window.stack.currentIndex() == window.FINDINGS
     window.show_home()
-    window.home_page.findings_requested.emit()
+    window.nav["Findings"].click()
     assert window.stack.currentIndex() == window.FINDINGS
 
     for page_with_none in (page, window.history_page):  # one New scan and one Import, both in the sidebar

@@ -34,6 +34,7 @@ class Finding:
     poc_path: str = ""  # absolute path of the PoC file, only if it exists inside the results folder
     location_detail: str = ""  # the location cell as written, with its notes
     report_status: str = ""  # the status in the report (Confirmed, Fixed, Verified)
+    github_url: str = ""  # the flagged file and line on GitHub, when the report names a GitHub repository
 
     @property
     def issue_url(self):

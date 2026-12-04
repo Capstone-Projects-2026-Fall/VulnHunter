@@ -38,13 +38,6 @@ HISTORY = [scan("org/api", [f("V-1", "Low", "Open"), f("V-2", "High", "Open"), f
            scan("org/api", [f("V-9", "High+", "Open")], date="Nov 1, 2026")]
 
 
-def test_an_empty_app_explains_itself(qapp):
-    home = gui.HomePage()
-    home.set_data([], [])
-    assert home.rows_shown() == [] and home.empty.text().startswith("Nothing needs review")
-    assert home.repo_cards.itemAt(0).widget().text().startswith("No repositories yet")
-
-
 def test_repository_cards_are_the_latest_scan_of_each_repo(qapp):
     home = gui.HomePage()
     home.set_data(HISTORY, [])
@@ -53,49 +46,14 @@ def test_repository_cards_are_the_latest_scan_of_each_repo(qapp):
     assert "Last scan Nov 30, 2026" in cards[0].findChild(gui.QLabel, "homeMuted").text()
 
 
-def test_needs_review_lists_open_findings_worst_first_from_latest_scans_only(qapp):
-    home = gui.HomePage()
-    home.set_data(HISTORY, [])
-    assert home.TABS[home.tabs.currentIndex()] == "Needs review"
-    assert titles(home) == ["V-4  title V-4", "V-2  title V-2", "V-1  title V-1"]  # V-9 is from an older scan
-
-
-def test_worked_on_follows_the_activity_newest_first_once_per_finding(qapp):
-    home = gui.HomePage()
-    events = [ac.make_event("verified", "org/api", "V-3", "V-3 verified"),
-              ac.make_event("disputed", "org/web", "V-5", "V-5 disputed"),
-              ac.make_event("fix_accepted", "org/api", "V-3", "V-3 fix accepted"),
-              ac.make_event("scan", "org/api", "", "Scan finished")]
-    home.set_data(HISTORY, events)
-    home.show_tab("Worked on")
-    assert titles(home) == ["V-3  title V-3", "V-5  title V-5"]
-    assert home.rows_shown()[0].detail.text().startswith("Verified  |  ")
-
-
-def test_disputed_and_scans_tabs(qapp):
-    home = gui.HomePage()
-    home.set_data(HISTORY, [])
-    home.show_tab("Disputed")
-    assert titles(home) == ["V-5  title V-5"] and home.rows_shown()[0].detail.text() == "False positive"
-    home.show_tab("Scans")
-    assert titles(home) == ["org/api", "org/web", "org/api"]
-    assert home.rows_shown()[1].detail.text() == "Claude Opus  |  Live  |  Nov 29, 2026  |  3 findings"
-
-
-def test_long_lists_say_how_many_more(qapp):
-    home = gui.HomePage()
-    home.set_data([scan("org/api", [f(f"V-{i}", "Low", "Open") for i in range(home.ROWS + 4)])], [])
-    assert len(home.rows_shown()) == home.ROWS and home.empty.text() == "4 more. Open Findings to see them all."
-
-
 def test_sidebar_navigates_and_highlights_where_you_are(qapp, tmp_path):
     window = MainWindow(settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
     assert window.nav["For you"].isChecked()
     assert "Board" not in window.nav  # the board is the List | Board switch on Findings
     window.nav["Findings"].click()
     assert window.findings_page.view.currentIndex() == 0 and window.nav["Findings"].isChecked()
-    window.nav["Scan runs"].click()
-    assert window.stack.currentIndex() == window.RUNS and window.nav["Scan runs"].isChecked()
+    window.nav["Scan history"].click()
+    assert window.stack.currentIndex() == window.RUNS and window.nav["Scan history"].isChecked()
     window.nav["Reports"].click()
     assert window.stack.currentIndex() == window.REPORTS and window.nav["Reports"].isChecked()
     repo = window.history[0].repo
@@ -115,21 +73,6 @@ def test_the_top_bar_has_no_search_or_new_scan(qapp, tmp_path):
     assert window.findings_page.search.placeholderText() == "Search findings"  # search lives on Findings
 
 
-def test_home_rows_open_the_finding_and_follow_decisions(qapp, tmp_path):
-    window = MainWindow(settings=QSettings(str(tmp_path / "h.ini"), QSettings.IniFormat))
-    home = window.home_page
-    before = len(home.rows_shown())
-    first = home.rows_shown()[0]
-    first.click()
-    assert window.stack.currentIndex() == window.SCAN
-    assert first.title.text().startswith(window.scan_page.panel.finding.id)
-    window.scan_page.panel.accept_btn.click()
-    window.show_home()
-    assert len(home.rows_shown()) == before - 1  # no longer needs review
-    home.show_tab("Worked on")
-    assert home.rows_shown()[0].detail.text().startswith("Fix accepted")
-
-
 def test_new_repositories_appear_in_the_sidebar(qapp, tmp_path):
     window = MainWindow(settings=QSettings(str(tmp_path / "n.ini"), QSettings.IniFormat))
     window.add_record(scan("org/brand-new", [f("V-1", "Low", "Open")]))
@@ -141,6 +84,10 @@ def test_the_theme_switches_everything_and_is_remembered(qapp, tmp_path):
     ini = str(tmp_path / "t.ini")
     window = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
     assert gui.THEME["name"] == "dark" and "#0A1424" in window.styleSheet()
+    window.open_finding(0, "VULN-005")
+    window.scan_page.panel.accept_btn.click()
+    window.show_home()
+    qapp.processEvents()
     window.theme_button.click()
     try:
         assert gui.THEME["name"] == "light"
@@ -162,7 +109,7 @@ def test_the_theme_switches_everything_and_is_remembered(qapp, tmp_path):
 def test_accepted_and_verified_findings_keep_their_status_after_a_restart(qapp, tmp_path):
     ini = str(tmp_path / "keep.ini")
     window = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
-    window.home_page.rows_shown()[0].click()
+    window.open_finding(0, "VULN-005")
     panel = window.scan_page.panel
     finding_id, repo = panel.finding.id, window.scan_page._scan_repo
     panel.accept_btn.click()
@@ -170,7 +117,8 @@ def test_accepted_and_verified_findings_keep_their_status_after_a_restart(qapp, 
     again = MainWindow(settings=QSettings(ini, QSettings.IniFormat))
     latest = again.history[gui.latest_scan_indexes(again.history)[repo]]
     assert next(f for f in latest.findings if f.id == finding_id).status == "Verified"
-    assert finding_id not in [row.title.text().split()[0] for row in again.home_page.rows_shown()]
+    recent = [row for row in again.home_page.rows_shown() if row.title.text().split()[0] == finding_id]
+    assert len(recent) == 1 and "Verified" in recent[0].detail.text()  # listed once, with its saved status
 
 
 def test_the_logo_sits_in_the_centre_of_the_top_bar(qapp, tmp_path):
@@ -363,7 +311,7 @@ def test_the_dispute_form_scrolls_into_view(qapp, tmp_path):
     window = MainWindow(settings=QSettings(str(tmp_path / "d.ini"), QSettings.IniFormat))
     window.resize(*gui.MIN_WINDOW_SIZE)
     window.show()
-    window.home_page.rows_shown()[0].click()
+    window.open_finding(0, "VULN-005")
     for _ in range(5):
         qapp.processEvents()
     page = window.scan_page
@@ -394,3 +342,63 @@ def test_the_key_check_model_is_tucked_under_advanced_for_claude(qapp, tmp_path)
     assert page.model_id.isHidden()
     page.advanced_toggle.setChecked(True)
     assert not page.model_id.isHidden() and page.model_label.text() == "Key check model"
+
+
+def test_home_has_a_centred_welcome_and_one_recent_list(qapp):
+    from PyQt5.QtCore import Qt
+    home = gui.HomePage()
+    home.set_data([], [])
+    assert home.welcome.objectName() == "homeWelcome" and home.welcome.alignment() & Qt.AlignHCenter
+    assert [label.text() for label in home.findChildren(gui.QLabel, "homeSection")] == ["Your repositories", "Recent"]
+    assert not hasattr(home, "tabs") and home.rows_shown() == [] and not home.empty.isHidden()
+
+
+def test_recent_mixes_findings_you_acted_on_with_scans_newest_first(qapp):
+    home = gui.HomePage()
+    events = [ac.Event("2026-12-01T10:00:00", "verified", "org/api", "V-3", "V-3 verified"),
+              ac.Event("2026-11-01T10:00:00", "fix_accepted", "org/api", "V-3", "V-3 fix accepted"),
+              ac.Event("2026-12-01T09:00:00", "scan", "org/api", "", "Scan finished")]
+    opened = []
+    home.finding_requested.connect(lambda i, fid: opened.append((i, fid)))
+    home.record_requested.connect(opened.append)
+    home.set_data(HISTORY, events)
+    assert titles(home) == ["V-3  title V-3", "org/api", "org/web"]  # the finding once, then each repository's latest scan
+    home.rows_shown()[0].click()
+    home.rows_shown()[2].click()
+    assert opened == [(0, "V-3"), 1]
+    home.set_data([scan(f"org/r{d}", [], date=f"Nov {d}, 2026") for d in range(1, 15)], [])
+    assert len(home.rows_shown()) == home.ROWS
+
+
+def test_reports_sits_below_the_repositories_in_the_sidebar(qapp, tmp_path):
+    window = MainWindow(settings=QSettings(str(tmp_path / "o.ini"), QSettings.IniFormat))
+    side = window.repos_box.parentWidget().layout()
+    order = [side.itemAt(i).widget() for i in range(side.count())]
+    assert order.index(window.nav["Reports"]) > order.index(window.repos_box)
+    assert "Scan history" in window.nav and window.history_page.title.text() == "Scan history"
+
+
+def test_a_github_link_is_built_only_for_reports_that_name_a_github_repository():
+    from gui.data.results_parser import github_link
+    url = github_link("https://github.com/org/app", "main [abc1234]", "src/a b.py:12")
+    assert url == "" or url.startswith("https://github.com/org/app/blob/abc1234/")
+    assert github_link("https://github.com/org/app.git", "main [abc1234]", "src/run.py:12-20") == \
+        "https://github.com/org/app/blob/abc1234/src/run.py#L12-L20"
+    assert github_link("https://github.com/org/app", "release", "run.py:3") == \
+        "https://github.com/org/app/blob/release/run.py#L3"
+    for repo, location in (("org/app", "run.py:3"), ("https://gitlab.com/org/app", "run.py:3"),
+                           ("https://github.com/org/app", "../etc/passwd:1"), ("https://github.com/org/app", "/etc/x:1"),
+                           ("https://github.com/org/app", "run.py"), ("https://evil.com/github.comx/a/b", "a.py:1")):
+        assert github_link(repo, "main", location) == "", (repo, location)
+
+
+def test_the_open_in_github_link_shows_only_when_there_is_one(qapp, monkeypatch):
+    opened = []
+    monkeypatch.setattr(gui.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    linked = Finding("V-1", "High", "t", "a.py:1", "Open", "CWE-78", imported=True,
+                     github_url="https://github.com/org/app/blob/main/a.py#L1")
+    panel = gui.FindingPanel(linked)
+    assert not panel.github_btn.isHidden()
+    panel.github_btn.click()
+    assert opened == [linked.github_url]
+    assert gui.FindingPanel(Finding("V-2", "High", "t", "a.py:1", "Open", "CWE-78")).github_btn.isHidden()
